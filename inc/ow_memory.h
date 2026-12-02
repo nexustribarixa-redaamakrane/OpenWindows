@@ -239,6 +239,16 @@ bool         OwMemInUserWindow(uint64_t Va);
  * exposed as a predicate so it can be asserted rather than assumed. */
 bool         OwMemVerifyUserPath(uint64_t Pml4Phys, uint64_t Va);
 
+/* True when the currently executing context may touch pageable memory at its
+ * current priority.  Demand paging installs a mapping, which requires a
+ * blocking path; a context operating at or above its blocking threshold
+ * (IRQL >= IRQL_NO_BLOCK for the host context, KIRQL >= KIRQL_NO_BLOCK for an
+ * application context) must not be offered pageable access.  The memory manager
+ * consults this before charging/allocating a frame for demand paging, so the
+ * restriction is enforced at the allocation decision rather than left to every
+ * caller to remember. */
+bool         OwMemIsPageableAccessAllowed(void);
+
 /* Audit a whole user window against the guardrail policy.  Walks VadRoot and
  * checks, for every node: the range is inside the user window; a VAD with the
  * PRESENT bit is a legal, user-accessible, non-reserved range; and a resident

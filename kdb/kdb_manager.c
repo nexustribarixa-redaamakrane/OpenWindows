@@ -14,6 +14,7 @@
  */
 #include "kdb_internal.h"
 #include "../inc/ow_kprintf.h"
+#include "../kirql/ow_kirql_internal.h"
 
 static OW_KDB_INSTANCE g_Instances[OW_KDB_MAX_INSTANCES];
 static bool            g_InstanceInUse[OW_KDB_MAX_INSTANCES];
@@ -373,6 +374,10 @@ OW_STATUS OwKdbFaultInstance(uint32_t InstanceId, OW_STATUS FaultStatus) {
                        instance->ProcessId, instance->ThreadId,
                        instance->EntryPoint);
 
+    /* Release this application-kernel execution context's KIRQL slot so no
+     * stale priority, nesting frame, token or ownership survives teardown. */
+    OwKirqlContextRelease(InstanceId);
+
     ow_kprintf("[KDB] instance %u faulted (0x%X); resources released\r\n",
                (unsigned)InstanceId, (unsigned)FaultStatus);
     return OW_SUCCESS;
@@ -400,6 +405,9 @@ OW_STATUS OwKdbDestroyInstance(uint32_t InstanceId) {
     instance->ResidentPages = 0U;
     instance->Id = OW_KDB_INVALID_ID;
     g_InstanceInUse[InstanceId - 1U] = false;
+
+    /* Release this application-kernel execution context's KIRQL slot. */
+    OwKirqlContextRelease(InstanceId);
     return OW_SUCCESS;
 }
 

@@ -4,6 +4,8 @@
 #include "../inc/ow_mem.h"
 #include "../inc/ow_memory.h"
 #include "../inc/owkmsan.h"
+#include "../inc/ow_irql.h"
+#include "../kirql/ow_kirql_internal.h"
 #include "../lib/kalloc.h"
 
 /* Static 16MB physical frame allocator.
@@ -462,6 +464,27 @@ OW_VAD_NODE *OwMemFindVad(OW_VAD_NODE *Root, uint64_t Address) {
  * pages, a CR3 reload cannot leave the CPU without a mapping for the code it
  * is currently executing -- which is the classic triple-fault trap.
  */
+
+/* True when the currently executing context may touch pageable memory at its
+ * current priority.  Demand paging installs a mapping, which requires a blocking
+ * path; a context operating at or above its blocking threshold (IRQL >=
+ * IRQL_NO_BLOCK for the host context, KIRQL >= KIRQL_NO_BLOCK for an application
+ * context) must not be offered pageable access, so the memory manager consults
+ * this before charging or installing a demand-paging frame.
+ *
+ * The blocking decision is delegated to the interrupt-priority policy rather
+ * than re-implemented here, so the wait path, the fault path and the memory
+ * gate cannot drift apart. */
+bool OwMemIsPageableAccessAllowed(void) {
+  uint32_t context_id = OwKirqlGetCurrentContext();
+
+  if (OwKdbContextIsApp(context_id)) {
+    /* Application-kernel context: its virtual priority (KIRQL) decides. */
+    return OwKirqlContextCanBlock(context_id, KeGetCurrentKIrql());
+  }
+  /* Host context: the native interrupt priority (IRQL) decides. */
+  return KeCanBlockAtCurrentIrql();
+}
 
 #ifdef OW_HOST_HAL
 /* No CPU, no CR3, no page tables.  The host harness runs as an ordinary

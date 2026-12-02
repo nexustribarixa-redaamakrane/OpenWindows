@@ -29,6 +29,11 @@ typedef struct _OW_DISPATCHER_OBJECT OW_DISPATCHER_OBJECT;
 #define OW_WAIT_TIMEOUT 1U
 #define OW_WAIT_ABANDONED 2U
 #define OW_WAIT_CANCELLED 3U
+/* The wait was refused: the executing context is at or above its blocking
+ * threshold (IRQL >= IRQL_NO_BLOCK for the host context, KIRQL >= KIRQL_NO_BLOCK
+ * for an application context).  The caller may retry later, but the wait itself
+ * never blocks. */
+#define OW_WAIT_BLOCKED 4U
 
 /* ---- Dispatcher kinds ---------------------------------------------------- */
 typedef enum _OW_DISPATCHER_TYPE {

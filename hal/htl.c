@@ -486,32 +486,13 @@ void OwHalDelayMs(uint32_t ms) {
 
     start = pit_read_count_ch2();
     while (elapsed < ms) {
-        now = pit_read_count_ch2()void OwHalDelayMs(uint32_t ms) {
-    uint32_t elapsed = 0;
-    uint16_t start, now;
-
-    if (ms == 0) return;
-
-    ow_outb(PIT_CMD_PORT, PIT_CMD_CH2);
-    ow_outb(PIT_DATA_CH2, (uint8_t)(PIT_DIVISOR_1KHZ & 0xFFU));
-    ow_outb(PIT_DATA_CH2, (uint8_t)(PIT_DIVISOR_1KHZ >> 8));
-
-    start = pit_read_count_ch2();
-
-    while (elapsed < ms) {
         now = pit_read_count_ch2();
-
-        elapsed += (uint16_t)(start - now);
-        start = now;
-    }
-
-    g_kernel_uptime_ms += ms;
-};
         elapsed += (uint16_t)(start - now);   /* countdown wraps cleanly in u16 */
         start = now;
     }
     g_kernel_uptime_ms += elapsed;
 }
+
 
 bool OwHalUartCanRead(void) {
     if (!g_uart_input_ok) return false;

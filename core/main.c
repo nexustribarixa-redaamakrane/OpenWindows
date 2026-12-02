@@ -22,6 +22,7 @@
 #include "../inc/ow_cis.h"
 #include "../inc/ow_ps.h"
 #include "../inc/ow_kdb.h"
+#include "../inc/ow_irql.h"
 #include "../inc/ow_kapa.h"
 #include "../inc/owksan.h"
 #include "../inc/owkheapsan.h"
@@ -450,6 +451,25 @@ void _start(void) {
     km_line(0x0B, "[HAL]", "timer: 8254 PIT ~1000 Hz, monotonic clock armed");
     km_line(0x0B, "[TIME]", "64-bit monotonic time (uint64 ms) - no Y2K38 overflow");
     boot_diag_done(1, OW_C_HAL_INITIALIZED, "HAL Init", 1);
+
+    /* Phase 1c: interrupt-priority domains.  IRQL is the host kernel's native
+     * interrupt/execution priority and is installed through the architecture
+     * backend; KIRQL is the virtual priority owned by application-kernel
+     * execution contexts and is mediated by KDB.  They are independent state
+     * machines: raising KIRQL must never change host IRQL. */
+    {
+        OW_STATUS irqst = OwIrqlBackendInit(OW_ARCH_X86_64);
+        if (ow_status_success(irqst)) irqst = OwIrqlInitialize();
+        if (ow_status_success(irqst)) irqst = OwKirqlInitialize();
+        if (ow_status_success(irqst)) {
+            km_line(0x0B, "[IRQL]", "host priority online: %d..%d, no-block at %d",
+                    IRQL_MINIMUM, IRQL_MAXIMUM, IRQL_NO_BLOCK);
+            km_line(0x0B, "[KIRQL]", "app priority online: %d..%d, no-block at %d",
+                    KIRQL_MINIMUM, KIRQL_MAXIMUM, KIRQL_NO_BLOCK);
+        } else {
+            km_line(0x0C, "[IRQL]", "initialization FAILED (0x%X)", (unsigned)irqst);
+        }
+    }
 
     /* Phase 1b: ACPI firmware tables (software power control: S5 + reset) */
     OwAcpiInitialize();

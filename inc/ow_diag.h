@@ -41,6 +41,23 @@
 #define OW_S_STACK_ALIGNMENT_FAULT 0x0011AE00U
 #define OW_S_UNDEFINED_INSTRUCTION 0x0011AE01U
 #define OW_S_DRIVER_HOOK_BLOCKED 0x0011AE02U
+#define OW_S_PRIORITY_ASSERTION 0x0011AE03U
+
+/* Assertions for internal invariants of the interrupt-priority engines.  They
+ * check things that must never break (table bounds, chain depth), not routine
+ * invalid input -- invalid levels, transitions and restoration tokens are
+ * reported through OW_STATUS instead.  Release builds compile the check away;
+ * diagnostic builds log a soft fault rather than terminating a context. */
+#ifndef NDEBUG
+#define OW_ASSERT_PRIORITY(Expr, Msg)                                         \
+    do {                                                                      \
+        if (!(Expr)) {                                                        \
+            OwDiagLogSoft(OW_S_PRIORITY_ASSERTION, (Msg));                    \
+        }                                                                     \
+    } while (0)
+#else
+#define OW_ASSERT_PRIORITY(Expr, Msg) ((void)0)
+#endif
 
 /* Kernel-specific BANcode (B+) */
 #define OW_B_PAGE_FAULT_FATAL 0x0011A000U

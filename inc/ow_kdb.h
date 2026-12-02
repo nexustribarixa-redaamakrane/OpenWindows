@@ -31,6 +31,8 @@
 #define OW_KDB_H
 
 #include "ow_types.h"
+#include "ow_kirql.h"
+#include "ow_irql.h"
 
 /* ---- Compile-time limits ------------------------------------------------ */
 #define OW_KDB_MAX_KERNELS       16U
@@ -628,5 +630,21 @@ bool         OwKdbNotifyThreadFault(uint32_t ThreadId, uint32_t ProcessId,
 OW_STATUS    OwKdbRegisterSweep(const uint8_t* Image, uint32_t ImageSize,
                                 uint32_t* OutKernelId);
 OW_STATUS    OwKdbAttachSweepImage(const uint8_t* Image, uint32_t ImageSize);
+
+/* ---- KIRQL mediation (application-kernel priority) ------------------------- */
+/* KDB mediates application-kernel execution-context priority (KIRQL) between
+ * the application kernels it associates and the OpenWindows host kernel.  The
+ * KIRQL engine owns the per-context state; these entry points validate the
+ * request, enforce execution-context ownership and hand validated transitions
+ * over.  Host IRQL (see ow_irql.h) is never modified here: an application
+ * context expresses priority through KIRQL, and host-IRQL modification from an
+ * application context is refused by OwKdbCanHostRaiseIrql(). */
+OW_STATUS    OwKdbSetKIrql(uint32_t InstanceId, KIRQL NewLevel, KIRQL_STATE* OldState);
+OW_STATUS    OwKdbLowerKIrql(uint32_t InstanceId, KIRQL_STATE* OldState);
+KIRQL        OwKdbGetKIrql(uint32_t InstanceId);
+bool         OwKdbCanBlockAtKIrql(uint32_t InstanceId, KIRQL Level);
+bool         OwKdbCanHostRaiseIrql(uint32_t InstanceId, IRQL NewLevel);
+OW_STATUS    OwKdbMigrateKIrqlState(uint32_t FromInstanceId, uint32_t ToInstanceId,
+                                   KIRQL_STATE* OutState);
 
 #endif /* OW_KDB_H */

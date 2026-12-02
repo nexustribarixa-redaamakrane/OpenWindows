@@ -15,6 +15,7 @@
 #include "../inc/ow_kprintf.h"
 #include "../inc/ow_diag.h"
 #include "../inc/ow_kdb.h"
+#include "../kirql/ow_kirql_internal.h"
 #include "../hal/idt.h"
 
 /* ---- Static tables ---------------------------------------------------- */
@@ -397,6 +398,35 @@ OW_THREAD_OBJECT* OwPsCreateThread(OW_PROCESS_OBJECT* Proc,
  *    root (idle, or built before OwMemInitialize) falls back to the boot
  *    root, which is what CR3 already holds.
  */
+/* Shared scheduler-resume helper: installs the correct IRQL CPU context and
+ * KIRQL context for a thread that is about to run.  IRQL belongs to the CPU
+ * (id 0 in this single-CPU build); KIRQL belongs to the application kernel that
+ * owns the thread, resolved from the live KDB binding; unbound threads take the
+ * reserved host KIRQL context.  The two domains are selected independently;
+ * no host IRQL state is derived from a KIRQL value.  KIRQL mutable state is
+ * per-context, so a resumed thread cannot inherit another thread's KIRQL.
+ *
+ * Called from every scheduler resume path (OwPsPrepResume for every switch,
+ * and again after a cooperative context switch returns). */
+void OwPsRestorePriorityContexts(OW_THREAD_OBJECT* Thr) {
+    OW_KDB_BINDING binding;
+
+    if (!Thr) return;
+
+    OwIrqlSetCurrentContextId(0u);
+    if (OwKdbFindBindingByThread(Thr->Tid, Thr->ProcessId, &binding)) {
+        /* KDB-bound thread: its application-kernel execution context. */
+        OwKirqlSetCurrentContext(binding.InstanceId);
+    } else if (Thr->Tid != 0u) {
+        /* Unbound host thread: a DEDICATED per-OS-thread host KIRQL context,
+         * not shared mutable state.  Context ids are not slot indices; the
+         * locked table allocates a slot.  Tid 0 (idle/boot) uses reserved host. */
+        OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_THREAD_BASE + Thr->Tid);
+    } else {
+        OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+    }
+}
+
 static void OwPsPrepResume(OW_THREAD_OBJECT* Thr) {
 #ifndef OW_HOST_HAL
     OW_PROCESS_OBJECT* P;
@@ -411,6 +441,9 @@ static void OwPsPrepResume(OW_THREAD_OBJECT* Thr) {
      * (shell/kernel) scheduler is untouched.  Under OW_HOST_HAL Thr is never a
      * bound KAPA thread, so this is inert in the host harness. */
     (void)OwKdbNotifyThreadDispatch(Thr->Tid, Thr->ProcessId);
+
+    /* Interrupt-priority context attribution (shared helper, every resume path). */
+    OwPsRestorePriorityContexts(Thr);
 
 #ifndef OW_HOST_HAL
     if (Thr->StackSize != 0) {
@@ -883,6 +916,10 @@ void OwPsExitThread(uint64_t ExitStatus) {
      * kernel's own boot/shell thread and ordinary spawns are untouched. */
     (void)OwKdbNotifyThreadExit(cur->Tid, cur->ProcessId, ExitStatus);
 
+    /* Release this thread's dedicated per-OS-thread host KIRQL context so a
+     * reused slot cannot inherit stale state. */
+    OwKirqlContextRelease(OW_KIRQL_CONTEXT_THREAD_BASE + cur->Tid);
+
     next = ready_dequeue();
     if (next) {
         s_CurrentThread = next;
@@ -982,7 +1019,10 @@ void OwPsYield(void) {
 
     OwPsPrepResume(next);
     ow_ps_switch(&cur->Context, &next->Context);
-    /* Returns here when this thread is later resumed. */
+    /* Returns here when this thread is later resumed.  Another thread ran in
+     * between, so re-install this thread's IRQL CPU context and KIRQL context
+     * before continuing. */
+    OwPsRestorePriorityContexts(cur);
     cur->Quantum = OW_PS_DEFAULT_QUANTUM;
 }
 

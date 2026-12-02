@@ -21,6 +21,8 @@
 #include "../inc/ow_pgfault.h"
 #include "../inc/ow_ps.h"
 #include "../inc/ow_kdb.h"
+#include "../inc/ow_irql.h"
+#include "../kirql/ow_kirql_internal.h"
 #include "../hal/idt.h"
 
 static OW_PF_STATS s_Stats;
@@ -113,6 +115,7 @@ const char* OwPfKindName(OW_PF_KIND Kind) {
         case OW_PF_NO_PROCESS:   return "NO-PROCESS";
         case OW_PF_STARVED:      return "STARVED";
         case OW_PF_GUARD:        return "GUARD";
+        case OW_PF_BLOCKED:      return "BLOCKED";
         default:                 return "UNKNOWN";
     }
 }
@@ -239,6 +242,23 @@ OW_PF_KIND OwPfTryResolve(void* Frame, uint64_t FaultAddr, uint32_t Err) {
         return OW_PF_PROTECTION;
     }
 
+    /* Step 4: blocking policy.  Demand paging installs a mapping, which happens
+     * on a blocking fault resolution.  A context operating at or above its
+     * blocking threshold (IRQL >= IRQL_NO_BLOCK for the host context, KIRQL >=
+     * KIRQL_NO_BLOCK for an application context) must not be offered pageable
+     * access, so the fault is refused as BLOCKED rather than parked. */
+    {
+        uint32_t context_id = OwKirqlGetCurrentContext();
+
+        if (OwKdbContextIsApp(context_id)) {
+            if (!OwKirqlContextCanBlock(context_id, KeGetCurrentKIrql())) {
+                return OW_PF_BLOCKED;
+            }
+        } else if (!KeCanBlockAtCurrentIrql()) {
+            return OW_PF_BLOCKED;
+        }
+    }
+
     /* Step 4: charge a private frame.  This is where exhaustion is caught --
      * both the process's own run and the global commit ceiling.  Refusing is
      * reported as STARVED, which is not resumable, so a thrashing process
@@ -289,6 +309,7 @@ static void pf_account(OW_PF_KIND Kind) {
         case OW_PF_NO_PROCESS:   s_Stats.NoProcess++;    break;
         case OW_PF_STARVED:      s_Stats.Starved++;      break;
         case OW_PF_GUARD:        s_Stats.Guard++;        break;
+        case OW_PF_BLOCKED:      s_Stats.Blocked++;      break;
         default:                                          break;
     }
 }

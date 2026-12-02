@@ -287,6 +287,10 @@ OW_CIS_VERDICT OwPsLastCisVerdict(void);
 void          OwPsYield(void);
 void          OwPsSchedulerTick(void* Frame);
 void          OwPsScheduleNext(void);     /* block current thread, run next */
+/* Shared scheduler-resume helper: install the correct IRQL CPU context and
+ * KIRQL context (from live KDB binding, else reserved host context) before a
+ * thread executes.  Called on every scheduler resume path. */
+void          OwPsRestorePriorityContexts(OW_THREAD_OBJECT* Thr);
 void          OwPsWakeThread(OW_THREAD_OBJECT* Thr);
 /* Retire a prepared-but-undispatched thread: removes it from the ready queue
  * (if present) and marks it TERMINATED.  A thread that is already running is

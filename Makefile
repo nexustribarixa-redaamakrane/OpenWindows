@@ -63,6 +63,17 @@ PS_OBJS = ps/ps.o \
 # Object files - Dispatcher objects (NT-like event/semaphore/timer sync)
 SYNC_OBJS = sync/ow_sync.o
 
+# Object files - Native interrupt/execution priority (host-kernel IRQL)
+IRQL_OBJS = irql/ow_irql.o
+
+# Object files - Virtual interrupt/execution priority (application KIRQL)
+KIRQL_OBJS = kirql/ow_kirql.o
+
+# Object files - Architecture interrupt-controller backends
+ARCH_OBJS = arch/ow_arch.o \
+            arch/ow_irq_backend_x86_64.o \
+            arch/ow_irq_backend_stub.o
+
 # Object files - Deferred procedure calls (NT-like DPC / work queue)
 DPC_OBJS = dpc/ow_dpc.o
 
@@ -79,7 +90,8 @@ KDB_OBJS = kdb/kdb_core.o \
            kdb/kdb_elf.o \
            kdb/kdb_manifest.o \
            kdb/kdb_history.o \
-           kdb/kdb_exec_ps.o
+           kdb/kdb_exec_ps.o \
+            kdb/kdb_irql.o
 
 # Object files - KAPA application facade
 KAPA_OBJS = kapa/kapa_core.o
@@ -243,6 +255,7 @@ STOR_CORE_OBJS = storage/owdisk.o
 
 # All object files
 ALL_OBJS = $(CORE_OBJS) $(HAL_OBJS) $(RC_OBJS) $(PS_OBJS) $(SYNC_OBJS) $(DPC_OBJS) \
+           $(IRQL_OBJS) $(KIRQL_OBJS) $(ARCH_OBJS) \
            $(USERMODE_OBJS) $(KDB_OBJS) $(KAPA_OBJS) $(SANITIZER_OBJS) \
            $(DIAG_OBJS) $(VFS_OBJS) \
            $(NET_OBJS) $(SENT_OBJS) $(CIS_OBJS) $(SYSCALL_OBJS) $(KAPI_OBJS) \
@@ -389,6 +402,20 @@ ps/%.o: ps/%.S
 # Dispatcher objects (sync/ow_sync.c)
 sync/%.o: sync/%.c
 	@mkdir -p sync
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# Interrupt priority engines (IRQL: host kernel, KIRQL: application contexts)
+irql/%.o: irql/%.c
+	@mkdir -p irql
+	$(CC) $(CFLAGS) -c $< -o $@
+
+kirql/%.o: kirql/%.c
+	@mkdir -p kirql
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# Architecture interrupt-controller backends
+arch/%.o: arch/%.c
+	@mkdir -p arch
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Deferred procedure calls (dpc/ow_dpc.c)
@@ -1202,11 +1229,13 @@ sentinel/damagecntrl.c sentinel/fltrmgr.c \
                 lib/ow_sha256.c lib/ow_sha512.c lib/ow_ed25519.c \
                 storage/owdisk.c \
                ps/ps.c ps/switch.S ps/owx_loader.c sync/ow_sync.c dpc/ow_dpc.c \
-               kdb/kdb_core.c kdb/kdb_registry.c kdb/kdb_loader.c \
+                               irql/ow_irql.c kirql/ow_kirql.c \
+                arch/ow_arch.c arch/ow_irq_backend_x86_64.c arch/ow_irq_backend_stub.c \
+                kdb/kdb_core.c kdb/kdb_registry.c kdb/kdb_loader.c \
                kdb/kdb_manager.c kdb/kdb_assoc.c kdb/kdb_bridge.c \
                kdb/kdb_sweep.c kdb/kdb_exec.c \
                kdb/kdb_abi.c kdb/kdb_elf.c kdb/kdb_manifest.c \
-               kdb/kdb_history.c kdb/kdb_exec_ps.c kapa/kapa_core.c \
+               kdb/kdb_history.c kdb/kdb_exec_ps.c kdb/kdb_irql.c kapa/kapa_core.c \
                sanitizer/owksan_core.c \
                sanitizer/owkheapsan.c \
                sanitizer/owkpagesan.c \
@@ -1340,7 +1369,7 @@ owx-entries:
 # the classifier and CRC tests read the real packed bytes.
 hosttest: $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(FONT_HEADER)
 	$(MAKE) owx-entries
-	$(CC) $(HOSTTEST_FLAGS) $(HOSTTEST_SRC) -o $(HOSTTEST_OUT)
+	$(CC) $(HOSTTEST_FLAGS) $(HOSTTEST_SRC) -o $(HOSTTEST_OUT) -lpthread
 	$(HOSTTEST_OUT)
 
 # Sanitized build of the same source list.  Kept as a separate target rather than

@@ -54,6 +54,9 @@ int test_superunicode_run(int* out_passed);
 #include "../../inc/ow_ecosys.h"
 #include "../../inc/ow_hal.h"
 #include "../../inc/ow_kdb.h"
+#include "../../inc/ow_arch.h"
+#include "../../inc/ow_pgfault.h"
+#include "../../kirql/ow_kirql_internal.h"
 #include "../../inc/ow_kapa.h"
 #include "../../inc/owksan.h"
 #include "../../inc/owkheapsan.h"
@@ -105,6 +108,7 @@ int test_superunicode_run(int* out_passed);
 
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 #include "../../inc/ow_ed25519.h"
 #include "../../inc/ow_ed25519_test.h"
 #include "../../inc/ow_sha512.h"
@@ -6991,6 +6995,399 @@ static void test_kdb_extensions(void) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Native IRQL and application KIRQL are two independent priority domains.    */
+/* This suite pins their value domains, nesting rules, ownership, blocking     */
+/* policy, per-context/multiprocessor separation, migration, architecture      */
+/* backend and lifecycle.  In particular it verifies that changing KIRQL      */
+/* never changes host IRQL -- the central architectural constraint.          */
+/* ------------------------------------------------------------------------- */
+static void test_irql_kirql(void) {
+  IRQL_STATE s, outer, stale, bad;
+  KIRQL_STATE ks, kouter, kbad, carried;
+  OW_STATUS st;
+  uint32_t ctx;
+  OW_DISPATCHER_OBJECT *ev;
+  IRQL host_before;
+
+  printf("\n=== IRQL / KIRQL interrupt priority domains ===\n");
+
+  /* Value domains (inclusive endpoints: 321 IRQL levels, 21 KIRQL levels). */
+  check_eq("IRQL level count is 321", (unsigned long)IRQL_LEVEL_COUNT, 321ul);
+  check_eq("KIRQL level count is 21", (unsigned long)KIRQL_LEVEL_COUNT, 21ul);
+  check_window("IRQL minimum is valid", KeIsIrqlValid(IRQL_MINIMUM), true);
+  check_window("IRQL maximum is valid", KeIsIrqlValid(IRQL_MAXIMUM), true);
+  check_window("IRQL above maximum is invalid",
+               KeIsIrqlValid((IRQL)(IRQL_MAXIMUM + 1)), false);
+  check_window("IRQL below minimum is invalid",
+               KeIsIrqlValid((IRQL)(IRQL_MINIMUM - 1)), false);
+  check_window("KIRQL minimum is valid", KeIsKIrqlValid(KIRQL_MINIMUM), true);
+  check_window("KIRQL maximum is valid", KeIsKIrqlValid(KIRQL_MAXIMUM), true);
+  check_window("KIRQL above maximum is invalid",
+               KeIsKIrqlValid((KIRQL)(KIRQL_MAXIMUM + 1)), false);
+  check_window("KIRQL below minimum is invalid",
+               KeIsKIrqlValid((KIRQL)(KIRQL_MINIMUM - 1)), false);
+
+  /* Idempotent initialisation (both engines were armed during boot). */
+  check_window("IRQL init is idempotent",
+               ow_status_success(OwIrqlInitialize()), true);
+  check_window("KIRQL init is idempotent",
+               ow_status_success(OwKirqlInitialize()), true);
+
+  /* Architecture backends: only x86-64 has an implementation. */
+  check_window("x86-64 backend is supported",
+               OwArchBackendSupported(OW_ARCH_X86_64), true);
+  check_window("AArch64 backend is explicitly unsupported",
+               OwArchBackendSupported(OW_ARCH_AARCH64), false);
+  check_window("Nova64 backend is explicitly unsupported",
+               OwArchBackendSupported(OW_ARCH_NOVA64), false);
+  check_window("x86-64 backend accepts a valid level",
+               OwIrqBackendX86SetIrql((uint64_t)IRQL_NO_BLOCK), true);
+  check_eq("x86-64 backend reports the installed mask level",
+           (unsigned long)OwIrqBackendX86GetIrql(), (unsigned long)IRQL_NO_BLOCK);
+  check_window("stub backend refuses a level",
+               OwIrqBackendStubSetIrql((uint64_t)IRQL_NO_BLOCK), false);
+  check_window("blocked page-fault kind is reportable",
+               strcmp(OwPfKindName(OW_PF_BLOCKED), "BLOCKED") == 0, true);
+
+  /* Start state: host IRQL context 0, host KIRQL context. */
+  OwIrqlSetCurrentContextId(0u);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+  KeGetCurrentKIrqlContextId(&ctx);
+  check_eq("host KIRQL context id", (unsigned long)ctx,
+           (unsigned long)OW_KIRQL_CONTEXT_HOST);
+  check_eq("IRQL starts at minimum", (unsigned long)KeGetCurrentIrql(),
+           (unsigned long)IRQL_MINIMUM);
+  check_eq("KIRQL starts at minimum", (unsigned long)KeGetCurrentKIrql(),
+           (unsigned long)KIRQL_MINIMUM);
+
+  /* IRQL raise/lower, query surfaces and parameter validation. */
+  st = KeRaiseIrql(10, &s);
+  check_window("raise IRQL to 10 succeeds", ow_status_success(st), true);
+  check_eq("IRQL current level", (unsigned long)KeGetCurrentIrql(), 10ul);
+  check_eq("IRQL saved old level", (unsigned long)s.Level,
+           (unsigned long)IRQL_MINIMUM);
+  check_eq("IRQL lowest level", (unsigned long)KeGetLowestIrql(),
+           (unsigned long)IRQL_MINIMUM);
+  check_eq("IRQL highest level", (unsigned long)KeGetHighestIrql(), 10ul);
+  check_window("IRQL raise to lower level refused",
+               KeRaiseIrql(4, &outer) == OW_ERR_IRQL_INVALID_TRANSITION, true);
+  check_window("IRQL raise above domain refused",
+               KeRaiseIrql((IRQL)(IRQL_MAXIMUM + 1), &outer) ==
+                   OW_ERR_IRQL_INVALID_LEVEL,
+               true);
+  check_window("IRQL raise with null state refused",
+               KeRaiseIrql(1, (IRQL_STATE *)0) == OW_ERR_NULL_POINTER, true);
+  stale = s;
+  stale.Sequence ^= 1u;
+  check_window("IRQL stale token refused",
+               KeLowerIrql(&stale) == OW_ERR_IRQL_ORDER_VIOLATION, true);
+  bad = s;
+  bad.Level = (IRQL)(IRQL_MAXIMUM + 1);
+  check_window("IRQL invalid restore level refused",
+               KeLowerIrql(&bad) == OW_ERR_IRQL_INVALID_RESTORE, true);
+  check_window("IRQL lower with null state refused",
+               KeLowerIrql((IRQL_STATE *)0) == OW_ERR_NULL_POINTER, true);
+  check_window("IRQL lower succeeds", ow_status_success(KeLowerIrql(&s)), true);
+  check_eq("IRQL restored after lower", (unsigned long)KeGetCurrentIrql(),
+           (unsigned long)IRQL_MINIMUM);
+
+  /* IRQL nesting: an outer frame may not be restored before the inner one. */
+  (void)KeRaiseIrql(5, &outer);
+  (void)KeRaiseIrql(20, &s);
+  check_eq("IRQL nested level", (unsigned long)KeGetCurrentIrql(), 20ul);
+  check_eq("IRQL nested highest", (unsigned long)KeGetHighestIrql(), 20ul);
+  check_window("IRQL out-of-order restore refused",
+               KeLowerIrql(&outer) == OW_ERR_IRQL_ORDER_VIOLATION, true);
+  check_window("IRQL inner lower succeeds",
+               ow_status_success(KeLowerIrql(&s)), true);
+  check_eq("IRQL back to outer level", (unsigned long)KeGetCurrentIrql(), 5ul);
+  check_window("IRQL outer lower succeeds",
+               ow_status_success(KeLowerIrql(&outer)), true);
+
+  /* IRQL blocking threshold: at or above 16 no sleep/wait/pageable access. */
+  check_window("IRQL blocking allowed below threshold",
+               KeCanBlockAtCurrentIrql(), true);
+  (void)KeRaiseIrql(IRQL_NO_BLOCK, &s);
+  check_window("IRQL blocking prohibited at threshold",
+               !KeCanBlockAtCurrentIrql(), true);
+  check_window("sleep refused at high IRQL",
+               KeSleep(5u) == OW_WAIT_BLOCKED, true);
+  ev = KeCreateEvent("irql-block-probe", 0u, 0u);
+  if (ev != (OW_DISPATCHER_OBJECT *)0) {
+    check_window("wait refused at high IRQL",
+                 KeWaitForSingleObject(ev, 5u) == OW_WAIT_BLOCKED, true);
+  }
+  check_window("pageable access refused at high IRQL",
+               OwMemIsPageableAccessAllowed(), false);
+  check_window("IRQL lower after blocking probe",
+               ow_status_success(KeLowerIrql(&s)), true);
+  check_window("pageable access allowed at low IRQL",
+               OwMemIsPageableAccessAllowed(), true);
+
+  /* IRQL ownership and multiprocessor-style per-CPU separation. */
+  (void)KeRaiseIrql(7, &s);
+  OwIrqlSetCurrentContextId(1u);
+  check_eq("IRQL context 1 starts independently", (unsigned long)KeGetCurrentIrql(),
+           (unsigned long)IRQL_MINIMUM);
+  check_window("IRQL cross-context restore refused",
+               KeLowerIrql(&s) == OW_ERR_IRQL_OWNERSHIP_VIOLATION, true);
+  OwIrqlSetCurrentContextId(0u);
+  check_eq("IRQL context 0 keeps its level", (unsigned long)KeGetCurrentIrql(), 7ul);
+  check_window("IRQL owner restore succeeds",
+               ow_status_success(KeLowerIrql(&s)), true);
+  OwIrqlSetCurrentContextId(2u);
+  (void)KeRaiseIrql(9, &s);
+  OwIrqlSetCurrentContextId(3u);
+  check_eq("IRQL context 3 starts independently", (unsigned long)KeGetCurrentIrql(),
+           (unsigned long)IRQL_MINIMUM);
+  OwIrqlSetCurrentContextId(2u);
+  check_eq("IRQL context 2 retains its level", (unsigned long)KeGetCurrentIrql(), 9ul);
+  check_window("IRQL context 2 lower succeeds",
+               ow_status_success(KeLowerIrql(&s)), true);
+  OwIrqlSetCurrentContextId(0u);
+
+  /* KIRQL raise/lower, nesting and validation. */
+  st = KeRaiseKIrql(3, &ks);
+  check_window("raise KIRQL to 3 succeeds", ow_status_success(st), true);
+  check_eq("KIRQL current level", (unsigned long)KeGetCurrentKIrql(), 3ul);
+  check_eq("KIRQL saved old level", (unsigned long)ks.Level,
+           (unsigned long)KIRQL_MINIMUM);
+  check_eq("KIRQL lowest level", (unsigned long)KeGetLowestKIrql(),
+           (unsigned long)KIRQL_MINIMUM);
+  check_window("KIRQL raise to lower level refused",
+               KeRaiseKIrql(2, &kbad) == OW_ERR_KIRQL_INVALID_TRANSITION, true);
+  check_window("KIRQL raise above domain refused",
+               KeRaiseKIrql((KIRQL)(KIRQL_MAXIMUM + 1), &kbad) ==
+                   OW_ERR_KIRQL_INVALID_LEVEL,
+               true);
+  check_window("KIRQL raise with null state refused",
+               KeRaiseKIrql(4, (KIRQL_STATE *)0) == OW_ERR_NULL_POINTER, true);
+  kbad = ks;
+  kbad.Level = (KIRQL)(KIRQL_MAXIMUM + 1);
+  check_window("KIRQL invalid restore level refused",
+               KeLowerKIrql(&kbad) == OW_ERR_KIRQL_INVALID_RESTORE, true);
+  (void)KeRaiseKIrql(5, &kouter);
+  check_eq("KIRQL nested level", (unsigned long)KeGetCurrentKIrql(), 5ul);
+  check_eq("KIRQL nested highest", (unsigned long)KeGetHighestKIrql(), 5ul);
+  kbad = ks;
+  kbad.Sequence ^= 1u;
+  check_window("KIRQL stale token refused",
+               KeLowerKIrql(&kbad) == OW_ERR_KIRQL_ORDER_VIOLATION, true);
+  check_window("KIRQL out-of-order restore refused",
+               KeLowerKIrql(&ks) == OW_ERR_KIRQL_ORDER_VIOLATION, true);
+  check_window("KIRQL inner lower succeeds",
+               ow_status_success(KeLowerKIrql(&kouter)), true);
+  check_window("KIRQL outer lower succeeds",
+               ow_status_success(KeLowerKIrql(&ks)), true);
+  check_eq("KIRQL restored", (unsigned long)KeGetCurrentKIrql(),
+           (unsigned long)KIRQL_MINIMUM);
+
+  /* Independent application-kernel KIRQL states and token ownership. */
+  OwKirqlSetCurrentContext(3u);
+  check_eq("app context 3 starts at minimum", (unsigned long)KeGetCurrentKIrql(),
+           (unsigned long)KIRQL_MINIMUM);
+  (void)KeRaiseKIrql(4, &ks);
+  OwKirqlSetCurrentContext(4u);
+  check_eq("app context 4 is independent", (unsigned long)KeGetCurrentKIrql(),
+           (unsigned long)KIRQL_MINIMUM);
+  (void)KeRaiseKIrql(2, &kouter);
+  check_window("KIRQL cross-context restore refused",
+               KeLowerKIrql(&ks) == OW_ERR_KIRQL_OWNERSHIP_VIOLATION, true);
+  check_eq("app context 3 level unchanged",
+           (unsigned long)OwKirqlGetContext(3u), 4ul);
+  check_window("app context 4 lower succeeds",
+               ow_status_success(KeLowerKIrql(&kouter)), true);
+  OwKirqlSetCurrentContext(3u);
+  check_window("app context 3 lower succeeds",
+               ow_status_success(KeLowerKIrql(&ks)), true);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+
+  /* Central isolation rule: changing KIRQL must never change host IRQL. */
+  host_before = KeGetCurrentIrql();
+  OwKirqlSetCurrentContext(5u);
+  (void)KeRaiseKIrql(10, &ks);
+  check_eq("KIRQL change leaves host IRQL unchanged",
+           (unsigned long)KeGetCurrentIrql(), (unsigned long)host_before);
+  check_window("KIRQL blocking prohibited at threshold",
+               !KeCanBlockAtCurrentKIrql(), true);
+  check_window("sleep refused at high KIRQL",
+               KeSleep(5u) == OW_WAIT_BLOCKED, true);
+  check_window("pageable access refused at high KIRQL",
+               OwMemIsPageableAccessAllowed(), false);
+  check_window("KIRQL lower after blocking probe",
+               ow_status_success(KeLowerKIrql(&ks)), true);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+
+  /* KDB-mediated migration carries the priority level, not the source token. */
+  OwKirqlSetCurrentContext(6u);
+  (void)KeRaiseKIrql(5, &ks);
+  st = OwKdbMigrateKIrqlState(6u, 7u, &carried);
+  check_window("KDB migration succeeds", ow_status_success(st), true);
+  check_eq("migrated level is carried", (unsigned long)OwKirqlGetContext(7u), 5ul);
+  check_eq("migration source is reset", (unsigned long)OwKirqlGetContext(6u),
+           (unsigned long)KIRQL_MINIMUM);
+  check_eq("carried token still owned by source", (unsigned long)carried.ContextId,
+           6ul);
+  OwKirqlSetCurrentContext(7u);
+  check_window("carried token cannot lower destination",
+               KeLowerKIrql(&carried) == OW_ERR_KIRQL_OWNERSHIP_VIOLATION, true);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+
+  /* Per-level stable names for every integer in each domain. */
+  check_eq("OW_IRQL_LEVEL_16", (unsigned long)OW_IRQL_LEVEL_16, 16ul);
+  check_eq("OW_IRQL_LEVEL_0", (unsigned long)OW_IRQL_LEVEL_0, 0ul);
+  check_eq("OW_IRQL_LEVEL_NEG64", (unsigned long)OW_IRQL_LEVEL_NEG64,
+           (unsigned long)IRQL_MINIMUM);
+  check_eq("OW_IRQL_LEVEL_256", (unsigned long)OW_IRQL_LEVEL_256,
+           (unsigned long)IRQL_MAXIMUM);
+  check_eq("OW_KIRQL_LEVEL_6", (unsigned long)OW_KIRQL_LEVEL_6, 6ul);
+  check_eq("OW_KIRQL_LEVEL_NEG4", (unsigned long)OW_KIRQL_LEVEL_NEG4,
+           (unsigned long)KIRQL_MINIMUM);
+  check_eq("OW_KIRQL_LEVEL_16", (unsigned long)OW_KIRQL_LEVEL_16,
+           (unsigned long)KIRQL_MAXIMUM);
+  check_eq("OW_KIRQL_LEVEL_0", (unsigned long)OW_KIRQL_LEVEL_0, 0ul);
+
+  /* KIRQL capacity: reserved host + up to KDB max app instances; context id
+   * is not slot index; slot release clears all state. */
+  check_eq("KIRQL capacity exceeds host+KDB max",
+           (unsigned long)OW_KIRQL_IMPL_MAX_CONTEXTS,
+           (unsigned long)(OW_KIRQL_RESERVED_HOST_COUNT + OW_KIRQL_KDB_MAX_INSTANCES + OW_KIRQL_MAX_HOST_THREADS));
+  check_window("KIRQL capacity > 17",
+               (unsigned long)OW_KIRQL_IMPL_MAX_CONTEXTS > 17ul, true);
+  check_eq("KDB max instances", (unsigned long)OW_KIRQL_KDB_MAX_INSTANCES,
+           (unsigned long)OW_KDB_MAX_INSTANCES);
+  OwKirqlSetCurrentContext(15u);
+  (void)KeRaiseKIrql(4, &ks);
+  check_eq("app id 15 has KIRQL", (unsigned long)OwKirqlGetContext(15u), 4ul);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+  OwKirqlContextRelease(15u);
+  check_eq("released context is cleared", (unsigned long)OwKirqlGetContext(15u),
+           (unsigned long)KIRQL_MINIMUM);
+  OwKirqlSetCurrentContext(15u);
+  (void)KeRaiseKIrql(2, &kbad);
+  check_eq("reused slot is fresh", (unsigned long)OwKirqlGetContext(15u), 2ul);
+  OwKirqlContextRelease(15u);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+  /* app id 16 (KDB max instance id) now also has KIRQL room. */
+  OwKirqlSetCurrentContext(16u);
+  (void)KeRaiseKIrql(3, &ks);
+  check_eq("app id 16 has KIRQL", (unsigned long)OwKirqlGetContext(16u), 3ul);
+  OwKirqlContextRelease(16u);
+  OwKirqlSetCurrentContext(OW_KIRQL_CONTEXT_HOST);
+  /* releasing the reserved host context is a safe no-op. */
+  OwKirqlContextRelease(OW_KIRQL_CONTEXT_HOST);
+  check_eq("host context survives release attempt",
+           (unsigned long)KeGetCurrentKIrql(), (unsigned long)KIRQL_MINIMUM);
+
+  /* Scheduler context restoration: shared helper on any resume path. */
+  {
+    OW_THREAD_OBJECT* cur = OwPsGetCurrentThread();
+    if (cur != (OW_THREAD_OBJECT*)0) {
+      OwKirqlSetCurrentContext(999u); /* wrong inherited context */
+      OwIrqlSetCurrentContextId(3u);   /* wrong CPU context */
+      OwPsRestorePriorityContexts(cur);
+      check_window("scheduler clears inherited KIRQL context",
+                   OwKirqlGetCurrentContext() != 999u, true);
+      check_eq("scheduler restores CPU IRQL context",
+               (unsigned long)OwIrqlGetCurrentContextId(), 0ul);
+      check_window("scheduler restoration leaves host IRQL unchanged",
+                   KeGetCurrentIrql() == host_before, true);
+    }
+  }
+
+  /* Lifecycle: shutdown clears state and a later init restores service. */
+  OwIrqlShutdown();
+  check_window("IRQL reinitialisation after shutdown",
+               ow_status_success(OwIrqlInitialize()), true);
+  OwKirqlShutdown();
+  check_window("KIRQL reinitialisation after shutdown",
+               ow_status_success(OwKirqlInitialize()), true);
+  check_eq("IRQL after reinit", (unsigned long)KeGetCurrentIrql(),
+           (unsigned long)IRQL_MINIMUM);
+  check_eq("KIRQL after reinit", (unsigned long)KeGetCurrentKIrql(),
+           (unsigned long)KIRQL_MINIMUM);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Concurrent host-side testing (pthreads, simulated SMP).                    */
+/*                                                                            */
+/* This is NOT hardware SMP validation.  It proves that the KIRQL context    */
+/* table and per-context state machine are not corrupted by real concurrent   */
+/* host execution, using independent contexts and the synchronization in      */
+/* kirql/ow_kirql.c.  Each worker uses explicit context-id-addressed calls    */
+/* (OwKirqlRaiseContext / OwKirqlLowerContext / OwKirqlGetContext) rather    */
+/* than the per-thread current-context selection, so the test targets the     */
+/* table itself.                                                              */
+/* ------------------------------------------------------------------------- */
+#define OW_TEST_CONC_THREADS 4u
+#define OW_TEST_CONC_ITERS   2000u
+
+struct OwTestConcArgs {
+    uint32_t context_id;
+    uint32_t base_ctx;
+    uint32_t iters;
+    int      ok;
+};
+
+static void* ow_test_conc_worker(void* arg) {
+    struct OwTestConcArgs* a = (struct OwTestConcArgs*)arg;
+    KIRQL_STATE st;
+    uint32_t i;
+    int ok = 1;
+    uint32_t ctx = a->context_id;
+
+    for (i = 0u; i < a->iters; ++i) {
+        if (ow_status_error(OwKirqlRaiseContext(ctx, 3, &st))) { ok = 0; break; }
+        if (OwKirqlGetContext(ctx) != 3) { ok = 0; break; }
+        if (ow_status_error(OwKirqlLowerContext(ctx, &st))) { ok = 0; break; }
+        if (OwKirqlGetContext(ctx) != KIRQL_MINIMUM) { ok = 0; break; }
+    }
+    a->ok = ok;
+    return (void*)0;
+}
+
+static void test_irql_kirql_concurrent(void) {
+    pthread_t threads[OW_TEST_CONC_THREADS];
+    struct OwTestConcArgs args[OW_TEST_CONC_THREADS];
+    uint32_t t;
+    int ok = 1;
+    IRQL host_before = KeGetCurrentIrql();
+
+    printf("\n=== IRQL/KIRQL concurrent host test (pthreads) ===\n");
+
+    /* Fresh table; concurrent workers on disjoint contexts. */
+    for (t = 0u; t < OW_TEST_CONC_THREADS; ++t) {
+        args[t].context_id = t + 1u;          /* disjoint app contexts       */
+        args[t].base_ctx = 0u;
+        args[t].iters = OW_TEST_CONC_ITERS;
+        args[t].ok = 0;
+    }
+
+    for (t = 0u; t < OW_TEST_CONC_THREADS; ++t) {
+        if (pthread_create(&threads[t], (const pthread_attr_t*)0,
+                           ow_test_conc_worker, &args[t]) != 0) {
+            ok = 0;
+        }
+    }
+    for (t = 0u; t < OW_TEST_CONC_THREADS; ++t) {
+        (void)pthread_join(threads[t], (void**)0);
+        if (!args[t].ok) ok = 0;
+    }
+
+    check_window("concurrent KIRQL raise/lower no corruption", ok, true);
+    check_eq("host IRQL unaffected by concurrent KIRQL",
+             (unsigned long)KeGetCurrentIrql(), (unsigned long)host_before);
+
+    /* Every disjoint context ended clean. */
+    for (t = 0u; t < OW_TEST_CONC_THREADS; ++t) {
+        check_eq("context clean after concurrent test",
+                 (unsigned long)OwKirqlGetContext(args[t].context_id),
+                 (unsigned long)KIRQL_MINIMUM);
+        OwKirqlContextRelease(args[t].context_id);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* Main                                                                       */
 /* ------------------------------------------------------------------------- */
 
@@ -7016,6 +7413,25 @@ int main(int argc, char **argv) {
 
   if (!ow_status_success(st)) {
     printf("[BOOT] HAL failed\n");
+    return 1;
+  }
+
+  /* Interrupt-priority domains: IRQL is the host kernel's native priority,
+   * KIRQL is the virtual priority of application-kernel execution contexts.
+   * Both must be armed before any subsystem can take a blocking path. */
+  st = OwIrqlBackendInit(OW_ARCH_X86_64);
+  if (!ow_status_success(st)) {
+    printf("[BOOT] IRQL backend failed\n");
+    return 1;
+  }
+  st = OwIrqlInitialize();
+  if (!ow_status_success(st)) {
+    printf("[BOOT] IRQL init failed\n");
+    return 1;
+  }
+  st = OwKirqlInitialize();
+  if (!ow_status_success(st)) {
+    printf("[BOOT] KIRQL init failed\n");
     return 1;
   }
 
@@ -7736,6 +8152,13 @@ int main(int argc, char **argv) {
 
   test_kdb();
   test_kdb_extensions();
+
+  /* ------------------------------------------------------------------ */
+  /* Interrupt priority (host IRQL vs application KIRQL)                 */
+  /* ------------------------------------------------------------------ */
+
+  test_irql_kirql();
+  test_irql_kirql_concurrent();
 
   /* ------------------------------------------------------------------ */
   /* OWKSan Suite (Phase 1 framework core)                              */

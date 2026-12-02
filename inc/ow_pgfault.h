@@ -43,6 +43,7 @@ typedef enum _OW_PF_KIND {
     OW_PF_NO_PROCESS,   /* no owning process to resolve against            */
     OW_PF_STARVED,      /* no free frame: retrying would fault again       */
     OW_PF_GUARD,        /* hit a declared guard page: task is killed       */
+    OW_PF_BLOCKED,      /* context may not block: priority forbids paging  */
     OW_PF_KIND_COUNT    /* sentinel                                      */
 } OW_PF_KIND;
 
@@ -59,6 +60,7 @@ typedef struct _OW_PF_STATS {
     uint64_t NoProcess;
     uint64_t Starved;
     uint64_t Guard;
+    uint64_t Blocked;
 } OW_PF_STATS;
 
 /* Verdict on a single virtual address, before any mapping is considered.

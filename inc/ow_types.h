@@ -55,6 +55,31 @@ typedef uint32_t OW_STATUS;
 #define OW_ERR_CIS_FAMILY_MASK      0x0000FF00U /* matches every OW_ERR_CIS_*  */
 #define OW_ERR_CIS_FAMILY_SHIFT     8u
 
+/* The kernel status word doubles as the conventional NT-flavored status type
+ * used by the interrupt / kernel-IRQ subsystems; the values below stay in the
+ * OW_ERR_* executive fault family. */
+
+/* ---- Interrupt / Kernel-IRQ (IRQL / KIRQL) executive status codes ------------ */
+/* S+-family soft-fault codes reserved for the interrupt-priority executive.
+ * The IRQL and KIRQL families are deliberately separate: the two systems are
+ * independent priority domains owned by different execution contexts. */
+#define OW_ERR_IRQL_INVALID_LEVEL       0x0011AEF0U /* level outside IRQL domain        */
+#define OW_ERR_IRQL_INVALID_TRANSITION  0x0011AEF1U /* raise to a lower level           */
+#define OW_ERR_IRQL_INVALID_RESTORE     0x0011AEF2U /* stale / unowned restoration     */
+#define OW_ERR_IRQL_ORDER_VIOLATION     0x0011AEF3U /* out-of-order restoration        */
+#define OW_ERR_IRQL_OWNERSHIP_VIOLATION 0x0011AEF4U /* context does not own the frame */
+#define OW_ERR_IRQL_UNSUPPORTED_ARCH    0x0011AEF5U /* backend cannot express level     */
+#define OW_ERR_IRQL_BLOCKING_PROHIBITED 0x0011AEF6U /* blocking at/above IRQL_NO_BLOCK */
+#define OW_ERR_IRQL_NOT_INITIALIZED    0x0011AEF7U /* subsystem not yet initialised   */
+#define OW_ERR_KIRQL_INVALID_LEVEL      0x0011AF10U /* level outside KIRQL domain       */
+#define OW_ERR_KIRQL_INVALID_TRANSITION 0x0011AF11U /* invalid / out-of-order raise   */
+#define OW_ERR_KIRQL_INVALID_RESTORE   0x0011AF12U /* stale / unowned restoration     */
+#define OW_ERR_KIRQL_ORDER_VIOLATION   0x0011AF13U /* out-of-order restoration        */
+#define OW_ERR_KIRQL_OWNERSHIP_VIOLATION 0x0011AF14U /* context does not own the frame */
+#define OW_ERR_KIRQL_UNSUPPORTED_ARCH  0x0011AF15U /* backend cannot express level     */
+#define OW_ERR_KIRQL_BLOCKING_PROHIBITED 0x0011AF16U /* blocking at/above KIRQL_NO_BLOCK */
+#define OW_ERR_KIRQL_NOT_INITIALIZED  0x0011AF17U /* subsystem not yet initialised   */
+
 #define OW_MAX_NAME             256U
 #define OW_MAX_PATH             512U
 

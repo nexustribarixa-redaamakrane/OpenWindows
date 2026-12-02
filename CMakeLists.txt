@@ -236,6 +236,13 @@ set(KERNEL_COMMON_SOURCES
     cis/cis_verify.c
     dpc/ow_dpc.c
     sync/ow_sync.c
+    # Native interrupt priority (IRQL) and architecture interrupt backends
+    irql/ow_irql.c
+    arch/ow_arch.c
+    arch/ow_irq_backend_x86_64.c
+    arch/ow_irq_backend_stub.c
+    # Virtual interrupt priority (KIRQL) owned by application contexts
+    kirql/ow_kirql.c
     syscall/dispatcher.c
     kapi/kernel64.c
     # SKTO name admission for the syscall gateway (SUAS-018).  The adapter is
@@ -264,6 +271,8 @@ set(KERNEL_COMMON_SOURCES
     kdb/kdb_manifest.c
     kdb/kdb_history.c
     kdb/kdb_exec_ps.c
+    # KDB mediation of application-kernel KIRQL
+    kdb/kdb_irql.c
     kapa/kapa_core.c
     sanitizer/owksan_core.c
     sanitizer/owkheapsan.c

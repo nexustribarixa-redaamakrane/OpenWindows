@@ -19,6 +19,8 @@
 #include "../inc/ow_kprintf.h"
 #include "../inc/owklocksan.h"
 #include "../inc/owktsan.h"
+#include "../inc/ow_irql.h"
+#include "../kirql/ow_kirql_internal.h"
 
 /* ---- Static dispatcher table ------------------------------------------ */
 static OW_DISPATCHER_OBJECT  s_Dispatchers[OW_MAX_DISPATCHERS];
@@ -27,6 +29,18 @@ static OW_DISPATCHER_OBJECT* s_TimerListHead;
 /* ====================================================================== */
 /* Internal helpers                                                        */
 /* ====================================================================== */
+
+/* Blocking policy gate: may the executing context block right now?  An
+ * application-kernel context is governed by its KIRQL blocking threshold;
+ * a host context is governed by its IRQL blocking threshold. */
+static bool sync_may_block(void) {
+    uint32_t context_id = OwKirqlGetCurrentContext();
+
+    if (OwKdbContextIsApp(context_id)) {
+        return OwKirqlContextCanBlock(context_id, KeGetCurrentKIrql());
+    }
+    return KeCanBlockAtCurrentIrql();
+}
 
 static OW_DISPATCHER_OBJECT* alloc_dispatcher(void) {
     uint32_t i;
@@ -320,6 +334,13 @@ uint32_t KeWaitForSingleObject(OW_DISPATCHER_OBJECT* Obj,
         return OW_WAIT_CANCELLED;
     }
 
+    /* Blocking policy: refuse the wait when the executing context is at or
+     * above its blocking threshold rather than parking it. */
+    if (!sync_may_block()) {
+        ow_irq_restore(flags);
+        return OW_WAIT_BLOCKED;
+    }
+
     /* Block on the dispatcher object. */
     cur->WaitObject = Obj;
     cur->NextWait = Obj->WaitListHead;
@@ -355,6 +376,13 @@ uint32_t KeSleep(uint64_t Ticks) {
     if (!cur) {
         ow_irq_restore(flags);
         return OW_WAIT_CANCELLED;
+    }
+
+    /* Blocking policy: refuse the sleep when the executing context is at or
+     * above its blocking threshold instead of parking it. */
+    if (!sync_may_block()) {
+        ow_irq_restore(flags);
+        return OW_WAIT_BLOCKED;
     }
 
     cur->WaitObject = (OW_DISPATCHER_OBJECT*)0;
