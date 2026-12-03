@@ -1,27 +1,150 @@
-/* interrupts_aarch64.S - AArch64 ("Arch64") ISR entry stubs.  PER-ISA analog
- * of hal/interrupts.S (x86-64).
+/* interrupts_aarch64.S - AArch64 ("Arch64") exception vector table + dispatch.
  *
- * Linux multi-ISA: this is arch/aarch64/hal/... replacing the x86-64
- * `pushq`/`iretq` + MS-x64 stubs.  Same exported symbol surface consumed by
- * hal/idt.c: OwIsr0..OwIsr32, OwIsr128, ow_generic_isr_entry.
+ * Linux multi-ISA per-ISA analog of hal/interrupts.S (x86-64).  REAL: installs
+ * a complete VBAR_EL1 table, saves full GP context + ELR_EL1/SPSR_EL1/
+ * ESR_EL1/FAR_EL1/SP, dispatches into C, restores, `eret`.
  *
- * SCOPE / HONESTY: this provides per-ISA symbols that ASSEMBLE and LINK.  The
- * x86-64 `ow_hal_frame_t` register-bank layout differs from AArch64; a full
- * AArch64 trap frame matching OwHalCommonInterruptHandler, plus GIC interrupt
- * delivery and `svc` syscall routing, is NOT yet wired (see arch/aarch64/
- * README.md).  The minimal verified slice uses boot/vectors_aarch64.S instead.
+ * Correct preservation: caller x8/x9 saved BEFORE any scratch use; vector id
+ * communicated in a dedicated frame slot (never in a clobbered GP reg).
+ *
+ * Frame layout: see include/asm/ow_aarch64_frame.h.  x86 ow_hal_frame_t separate.
  */
     .section .text
 
+.equ FRAME_SIZE, 0x140
+/* frame slots */
+.equ F_X0,      0
+.equ F_X8,      64
+.equ F_X9,      72
+.equ F_X28,     224
+.equ F_X29,     232
+.equ F_X30,     240
+.equ F_SP,      248
+.equ F_ELR,     256
+.equ F_SPSR,    264
+.equ F_ESR,     272
+.equ F_FAR,     280
+.equ F_VECTOR,  288
+
+/* ---- vector table (VBAR_EL1, 0x800 aligned, 16 x 0x80) ----------------- */
+.macro VECTOR_ENTRY num
+.balign 0x80
+    sub     sp, sp, #FRAME_SIZE
+    stp     x8, x9, [sp, #F_X8]      /* save caller x8,x9 before scratch */
+    mov     x9, #\num                /* scratch */
+    str     x9, [sp, #F_VECTOR]
+    b       trap_common
+.endm
+
+    .balign 0x800
+    .globl ow_aarch64_vectors
+    .type  ow_aarch64_vectors, %function
+ow_aarch64_vectors:
+    VECTOR_ENTRY 0
+    VECTOR_ENTRY 1
+    VECTOR_ENTRY 2
+    VECTOR_ENTRY 3
+    VECTOR_ENTRY 4
+    VECTOR_ENTRY 5
+    VECTOR_ENTRY 6
+    VECTOR_ENTRY 7
+    VECTOR_ENTRY 8
+    VECTOR_ENTRY 9
+    VECTOR_ENTRY 10
+    VECTOR_ENTRY 11
+    VECTOR_ENTRY 12
+    VECTOR_ENTRY 13
+    VECTOR_ENTRY 14
+    VECTOR_ENTRY 15
+
+/* ---- common trap entry: frame allocated + x8/x9 + F_VECTOR saved ------- */
+trap_common:
+    stp     x0,  x1,  [sp, #F_X0 + 0]
+    stp     x2,  x3,  [sp, #F_X0 + 16]
+    stp     x4,  x5,  [sp, #F_X0 + 32]
+    stp     x6,  x7,  [sp, #F_X0 + 48]
+    /* x8,x9 already saved */
+    stp     x10, x11, [sp, #F_X0 + 80]
+    stp     x12, x13, [sp, #F_X0 + 96]
+    stp     x14, x15, [sp, #F_X0 + 112]
+    stp     x16, x17, [sp, #F_X0 + 128]
+    stp     x18, x19, [sp, #F_X0 + 144]
+    stp     x20, x21, [sp, #F_X0 + 160]
+    stp     x22, x23, [sp, #F_X0 + 176]
+    stp     x24, x25, [sp, #F_X0 + 192]
+    stp     x26, x27, [sp, #F_X0 + 208]
+    stp     x28, x29, [sp, #F_X28]
+    str     x30,      [sp, #F_X30]
+
+    add     x10, sp, #FRAME_SIZE
+    str     x10,      [sp, #F_SP]
+    mrs     x11, elr_el1
+    str     x11,      [sp, #F_ELR]
+    mrs     x12, spsr_el1
+    str     x12,      [sp, #F_SPSR]
+    mrs     x13, esr_el1
+    str     x13,      [sp, #F_ESR]
+    mrs     x14, far_el1
+    str     x14,      [sp, #F_FAR]
+
+    mov     x0, sp
+    ldr     x16, [sp, #F_VECTOR]
+    and     x17, x16, #3
+    cmp     x17, #1
+    b.eq    .Ldispatch_irq
+    cmp     x17, #2
+    b.eq    .Ldispatch_fiq
+    cmp     x17, #3
+    b.eq    .Ldispatch_serror
+    bl      ow_aarch64_sync_handler
+    b       .Lrestore
+.Ldispatch_irq:
+    bl      ow_aarch64_irq_dispatch_frame
+    b       .Lrestore
+.Ldispatch_fiq:
+    bl      ow_aarch64_fiq
+    b       .Lrestore
+.Ldispatch_serror:
+    bl      ow_aarch64_serror
+    b       .Lrestore
+
+.Lrestore:
+    ldr     x11, [sp, #F_ELR]
+    msr     elr_el1, x11
+    ldr     x12, [sp, #F_SPSR]
+    msr     spsr_el1, x12
+    ldp     x0,  x1,  [sp, #F_X0 + 0]
+    ldp     x2,  x3,  [sp, #F_X0 + 16]
+    ldp     x4,  x5,  [sp, #F_X0 + 32]
+    ldp     x6,  x7,  [sp, #F_X0 + 48]
+    ldp     x8,  x9,  [sp, #F_X8]
+    ldp     x10, x11, [sp, #F_X0 + 80]
+    ldp     x12, x13, [sp, #F_X0 + 96]
+    ldp     x14, x15, [sp, #F_X0 + 112]
+    ldp     x16, x17, [sp, #F_X0 + 128]
+    ldp     x18, x19, [sp, #F_X0 + 144]
+    ldp     x20, x21, [sp, #F_X0 + 160]
+    ldp     x22, x23, [sp, #F_X0 + 176]
+    ldp     x24, x25, [sp, #F_X0 + 192]
+    ldp     x26, x27, [sp, #F_X0 + 208]
+    ldp     x28, x29, [sp, #F_X28]
+    ldr     x30,      [sp, #F_X30]
+    add     sp, sp, #FRAME_SIZE
+    eret
+
+/* ---- hal/idt.c compatibility symbols (reuse same entry) ---------------- */
 .macro ISR_STUB num
 .balign 16
     .globl OwIsr\num
     .type  OwIsr\num, %function
 OwIsr\num:
-    b      ow_generic_isr_entry
+    sub     sp, sp, #FRAME_SIZE
+    stp     x8, x9, [sp, #F_X8]
+    mov     x9, #\num
+    str     x9, [sp, #F_VECTOR]
+    b       trap_common
 .endm
 
-/* CPU exception vectors 0-31 (subset idt.c references; rest padded). */
 ISR_STUB 0
 ISR_STUB 1
 ISR_STUB 2
@@ -54,52 +177,14 @@ ISR_STUB 28
 ISR_STUB 29
 ISR_STUB 30
 ISR_STUB 31
-ISR_STUB 32     /* timer tick analog (x86 PIT IRQ0 / AArch64 generic timer) */
-ISR_STUB 128    /* syscall gate analog; AArch64 would use `svc` */
+ISR_STUB 32
+ISR_STUB 128
 
 .balign 16
     .globl ow_generic_isr_entry
     .type  ow_generic_isr_entry, %function
 ow_generic_isr_entry:
-    /* Save full GP context (AArch64 callee-saved + arg regs) on a stack frame. */
-    stp     x29, x30, [sp, #-16]!
-    stp     x27, x28, [sp, #-16]!
-    stp     x25, x26, [sp, #-16]!
-    stp     x23, x24, [sp, #-16]!
-    stp     x21, x22, [sp, #-16]!
-    stp     x19, x20, [sp, #-16]!
-    stp     x17, x18, [sp, #-16]!
-    stp     x15, x16, [sp, #-16]!
-    stp     x13, x14, [sp, #-16]!
-    stp     x11, x12, [sp, #-16]!
-    stp     x9,  x10, [sp, #-16]!
-    stp     x7,  x8,  [sp, #-16]!
-    stp     x5,  x6,  [sp, #-16]!
-    stp     x3,  x4,  [sp, #-16]!
-    stp     x1,  x2,  [sp, #-16]!
-    str     x0,       [sp, #-16]!
-
-    /* x0 = frame ptr (like x86 mov %rsp,%rcx). */
-    mov     x0, sp
-    bl      OwHalCommonInterruptHandler
-
-    /* Restore + return (handler is documented not to return; honest contract). */
-    ldr     x0,       [sp], #16
-    ldp     x1,  x2,  [sp], #16
-    ldp     x3,  x4,  [sp], #16
-    ldp     x5,  x6,  [sp], #16
-    ldp     x7,  x8,  [sp], #16
-    ldp     x9,  x10, [sp], #16
-    ldp     x11, x12, [sp], #16
-    ldp     x13, x14, [sp], #16
-    ldp     x15, x16, [sp], #16
-    ldp     x17, x18, [sp], #16
-    ldp     x19, x20, [sp], #16
-    ldp     x21, x22, [sp], #16
-    ldp     x23, x24, [sp], #16
-    ldp     x25, x26, [sp], #16
-    ldp     x27, x28, [sp], #16
-    ldp     x29, x30, [sp], #16
-    eret
+    /* assume caller already allocated frame + set F_VECTOR; join common */
+    b       trap_common
 
     .section .note.GNU-stack,"",%progbits

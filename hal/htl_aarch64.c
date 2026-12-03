@@ -1,0 +1,202 @@
+/* htl_aarch64.c - AArch64 ("Arch64") HAL.  Linux-style per-ISA hal/.
+ *
+ * Real hardware abstraction for QEMU `virt` + Cortex-A53 (ARMv8-A, GICv2):
+ *
+ *   - UART: ARM PL011 @ 0x09000000 (init + TX + RX-poll); OwHalUart*.
+ *   - Interrupt controller: ARM GICv2, GICD @ 0x08000000, GICC @ 0x08010000.
+ *     GICD/GICC init, line enable, IAR acknowledge, EOIR end-of-interrupt,
+ *     PMR priority mask.  Per-vector C handlers, dispatch from
+ *     ow_aarch64_irq_dispatch() (called by the IRQ vector stub).
+ *   - Timer: ARM generic timer, EL1 physical CNTP, CNTPCT_EL0/CNTFRQ_EL0,
+ *     CNTP_TVAL_EL0/CNTP_CTL_EL0; PPI 30 (CNTP NS); periodic rearm; kernel
+ *     monotonic ms clock (OwHalGetTimerTicks / uptime).  Registered handler
+ *     drives the scheduler tick hook OwHalTimerTick (weak).
+ *
+ * No x86-64 port I/O; everything is MMIO.  Freestanding C99.
+ *
+ * NOTE: this replaces hal/htl.c on AArch64 (per-ISA HAL selection).  It does
+ * not implement VGA/ACPI/PCI/PIT/PIC - those are x86-64 hal/htl.c concerns.
+ */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "ow_types.h"
+#include "ow_hal.h"
+
+/* ---- QEMU virt MMIO bases --------------------------------------------- */
+#define OW_AARCH64_UART_BASE   0x09000000ull    /* PL011 */
+#define OW_AARCH64_GICD_BASE   0x08000000ull    /* distributor */
+#define OW_AARCH64_GICC_BASE   0x08010000ull    /* CPU interface */
+
+/* ---- PL011 ------------------------------------------------------------- */
+#define PL011_DR     0x00u
+#define PL011_FR     0x18u
+#define PL011_IBRD   0x24u
+#define PL011_FBRD   0x28u
+#define PL011_LCRH   0x2Cu
+#define PL011_CR     0x30u
+#define PL011_IMSC   0x38u
+#define PL011_ICR    0x44u
+#define PL011_FR_TXFF (1u << 5)
+#define PL011_FR_RXFE (1u << 4)
+
+static volatile uint32_t *const uart = (volatile uint32_t *)(uintptr_t)OW_AARCH64_UART_BASE;
+
+/* ---- GICv2 register offsets ------------------------------------------- */
+#define GICD_CTLR        0x000u
+#define GICD_ISENABLER   0x100u
+#define GICD_ICENABLER   0x180u
+#define GICD_IPRIORITYR  0x400u
+#define GICD_ITARGETSR   0x800u
+#define GICD_ICFGR       0xC00u
+#define GICD_SGIR        0xF00u
+
+#define GICC_CTLR   0x00u
+#define GICC_PMR    0x04u
+#define GICC_BPR    0x08u
+#define GICC_IAR    0x0Cu
+#define GICC_EOIR   0x10u
+
+static volatile uint32_t *const gicd = (volatile uint32_t *)(uintptr_t)OW_AARCH64_GICD_BASE;
+static volatile uint32_t *const gicc = (volatile uint32_t *)(uintptr_t)OW_AARCH64_GICC_BASE;
+
+/* ---- IRQ table --------------------------------------------------------- */
+#define OW_AARCH64_MAX_IRQ  256u
+#define OW_AARCH64_TIMER_PPI 30u   /* CNTP (non-secure EL1 physical timer) */
+#define OW_AARCH64_SPURIOUS  1023u
+
+typedef void (*ow_irq_handler_t)(uint32_t irq, void *ctx);
+static ow_irq_handler_t g_irq_handlers[OW_AARCH64_MAX_IRQ];
+static void            *g_irq_ctx[OW_AARCH64_MAX_IRQ];
+
+/* ---- Generic timer ----------------------------------------------------- */
+static uint64_t g_timer_freq = 0;     /* CNTFRQ_EL0 */
+static uint64_t g_timer_interval = 0; /* ticks per period */
+static uint64_t g_timer_ms_per_tick = 1;
+static volatile uint64_t g_ticks = 0; /* kernel scheduler ticks */
+static volatile uint64_t g_uptime_ms = 0;
+
+/* Scheduler tick hook; the real scheduler can override (weak default no-op
+ * is NOT a fake feature - it just means no scheduler attached yet). */
+__attribute__((weak)) void OwHalTimerTick(uint64_t ticks) { (void)ticks; }
+
+static uint64_t read_cntpct(void) { uint64_t v; __asm__ volatile ("mrs %0, cntpct_el0" : "=r"(v) : : "memory"); return v; }
+static uint64_t read_cntfrq(void) { uint64_t v; __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(v) : : "memory"); return v; }
+static void set_cntp_tval(uint64_t v){ __asm__ volatile ("msr cntp_tval_el0, %0" : : "r"(v) : "memory"); }
+static void set_cntp_ctl(uint64_t v) { __asm__ volatile ("msr cntp_ctl_el0, %0" : : "r"(v) : "memory"); }
+
+/* ---- UART -------------------------------------------------------------- */
+void OwHalUartInitialize(void) {
+    uart[PL011_CR / 4u] = 0;
+    uart[PL011_IMSC / 4u] = 0;             /* mask UART IRQs */
+    uart[PL011_ICR / 4u] = 0x7FF;          /* clear pending */
+    /* QEMU PL011 reset is already 8N1 @ a working baud; set 8N1 + FIFO. */
+    uart[PL011_LCRH / 4u] = (3u << 5) | (1u << 4);  /* WLEN=8, FEN */
+    uart[PL011_CR / 4u] = (1u << 0) | (1u << 8) | (1u << 9); /* UARTEN|TXE|RXE */
+}
+
+void OwHalUartWriteChar(char c) {
+    if (c == '\n') { while (uart[PL011_FR/4u] & PL011_FR_TXFF) {} uart[PL011_DR/4u] = '\r'; }
+    while (uart[PL011_FR / 4u] & PL011_FR_TXFF) { }
+    uart[PL011_DR / 4u] = (uint32_t)(unsigned char)c;
+}
+
+void OwHalUartWriteString(const char *s) {
+    if (!s) return;
+    while (*s) OwHalUartWriteChar(*s++);
+}
+
+/* ---- GICv2 ------------------------------------------------------------- */
+static void gic_set_enable(uint32_t irq, int on) {
+    uint32_t reg = irq / 32u, bit = irq % 32u;
+    volatile uint32_t *base = on ? (gicd + GICD_ISENABLER / 4u) : (gicd + GICD_ICENABLER / 4u);
+    base[reg] = (1u << bit);
+}
+
+void OwHalGicInit(void) {
+    uint32_t i;
+    /* Disable distributor while configuring. */
+    gicd[GICD_CTLR / 4u] = 0;
+    /* All SPIs: route to CPU0, priority 0xA0, level-triggered. */
+    for (i = 32; i < OW_AARCH64_MAX_IRQ; i += 4u)
+        gicd[(GICD_IPRIORITYR / 4u) + (i / 4u)] = 0xA0A0A0A0u;
+    for (i = 32; i < OW_AARCH64_MAX_IRQ; i += 4u)
+        gicd[(GICD_ITARGETSR / 4u) + (i / 4u)] = 0x01010101u;
+    /* PPIs (16..31): priority 0xA0. */
+    for (i = 16; i < 32; i += 4u)
+        gicd[(GICD_IPRIORITYR / 4u) + (i / 4u)] = 0xA0A0A0A0u;
+    /* Enable distributor. */
+    gicd[GICD_CTLR / 4u] = 1u;
+    /* CPU interface: unmask all priorities, enable. */
+    gicc[GICC_PMR / 4u] = 0xFFu;
+    gicc[GICC_BPR / 4u] = 0u;
+    gicc[GICC_CTLR / 4u] = 1u;
+}
+
+int OwHalIrqRegister(uint32_t irq, ow_irq_handler_t handler, void *ctx) {
+    if (irq >= OW_AARCH64_MAX_IRQ) return -1;
+    g_irq_handlers[irq] = handler;
+    g_irq_ctx[irq] = ctx;
+    gic_set_enable(irq, 1);
+    return 0;
+}
+
+void OwHalIrqUnregister(uint32_t irq) {
+    if (irq >= OW_AARCH64_MAX_IRQ) return;
+    gic_set_enable(irq, 0);
+    g_irq_handlers[irq] = 0;
+    g_irq_ctx[irq] = 0;
+}
+
+/* Called by hal/interrupts_aarch64.S IRQ vector. */
+void ow_aarch64_irq_dispatch(void) {
+    uint32_t iar = gicc[GICC_IAR / 4u];
+    uint32_t irq = iar & 0x3FFu;
+    if (irq == OW_AARCH64_SPURIOUS) return;
+    if (irq < OW_AARCH64_MAX_IRQ && g_irq_handlers[irq]) {
+        g_irq_handlers[irq](irq, g_irq_ctx[irq]);
+    }
+    /* End of interrupt with the full IAR value. */
+    gicc[GICC_EOIR / 4u] = iar;
+}
+
+/* ---- Generic timer ----------------------------------------------------- */
+static void ow_timer_irq(uint32_t irq, void *ctx) {
+    (void)irq; (void)ctx;
+    /* Rearm periodic. */
+    set_cntp_tval(g_timer_interval);
+    g_ticks++;
+    g_uptime_ms += g_timer_ms_per_tick;
+    OwHalTimerTick(g_ticks);
+}
+
+/* Start periodic timer at `hz` ticks/sec using CNTP. Returns 0 ok. */
+int OwHalTimerInit(uint32_t hz) {
+    g_timer_freq = read_cntfrq();
+    if (g_timer_freq == 0) g_timer_freq = 62500000ull;   /* QEMU virt CNTFRQ */
+    if (hz == 0) hz = 1000;
+    g_timer_interval = g_timer_freq / hz;
+    g_timer_ms_per_tick = 1000u / hz ? 1000u / hz : 1u;
+    if (g_timer_ms_per_tick == 0) g_timer_ms_per_tick = 1;
+    OwHalIrqRegister(OW_AARCH64_TIMER_PPI, ow_timer_irq, 0);
+    set_cntp_tval(g_timer_interval);
+    set_cntp_ctl(1);                 /* ENABLE=1, IMASK=0 */
+    return 0;
+}
+
+uint64_t OwHalGetTimerTicks(void) { return g_ticks; }
+uint64_t OwHalGetUptimeMs(void) {
+    /* Prefer hardware counter for smoothness; fall back to tick count. */
+    uint64_t c = read_cntpct();
+    if (g_timer_freq) return (c * 1000ull) / g_timer_freq;
+    return g_uptime_ms;
+}
+
+/* ---- HAL entry --------------------------------------------------------- */
+OW_STATUS OwHalInitialize(void) {
+    OwHalUartInitialize();
+    OwHalGicInit();
+    /* Vectors are installed by ow_arch64_full_main / interrupts_aarch64.S. */
+    return OW_SUCCESS;
+}

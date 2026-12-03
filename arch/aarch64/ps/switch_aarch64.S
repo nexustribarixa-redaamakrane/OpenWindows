@@ -1,74 +1,102 @@
-/* switch_aarch64.S - AArch64 ("Arch64") context-switch primitives.  PER-ISA
- * analog of ps/switch.S (x86-64 GNU as, long mode, MS-x64 ABI).
+/* switch_aarch64.S - AArch64 ("Arch64") context-switch primitives.
  *
- * Linux multi-ISA: arch/aarch64/ps replacing ps/switch.S.  Same exported
- * symbol surface consumed by ps/ps.c:
- *   ow_ps_capture_frame(ctx) / ow_ps_resume_thread(ctx) /
- *   ow_ps_switch(old,new) / ow_ps_cold_thread_entry
+ * Per-ISA analog of ps/switch.S.  Matches inc/ow_ps.h `OW_THREAD_CONTEXT`
+ * (184 bytes) field offsets; implements REAL AArch64 capture/restore, not a
+ * placeholder.  AAPCS64: x0=old, x1=new.
  *
- * SCOPE / HONESTY: provides per-ISA symbols that ASSEMBLE and LINK.  The
- * x86-64 OW_THREAD_CONTEXT (184-byte) register-bank layout is x86-specific;
- * an AArch64-native frame + full scheduler integration is NOT yet wired
- * (see arch/aarch64/README.md).  Not part of the verified minimal slice.
- * AAPCS64: x0=first arg, x1=second.
+ * AArch64 has callee-saved x19..x28 + x29(FP) + x30(LR) + SP.  We store them
+ * in OW_THREAD_CONTEXT.Gpr[] (which on x86 holds rax..r15; on AArch64 we use
+ * the slots for AArch64 callee-saved state - per-ISA interpretation, sizes
+ * and offsets unchanged so shared code still lays out the struct).
+ *
+ *   ResumeRsp  +0x00  -> saved SP
+ *   Gpr[0..13] +0x08  -> x19,x20,x21,x22,x23,x24,x25,x26,x27,x28,x29,x30 (+2 spare)
+ *   Rip        +0x90  -> return address (x30) / ELR
+ *   Rflags     +0xA0  -> saved PSTATE (DAIF) for interrupt-safe restore
+ *   RspSlot    +0xA8  -> SP (mirror ResumeRsp)
+ *
+ * OW_THREAD_CONTEXT total 184 bytes.
  */
     .section .text
 
-/* ow_ps_capture_frame(OW_THREAD_CONTEXT* ctx) - save caller state; return. */
+.equ CTX_RESUME_RSP, 0x00
+.equ CTX_GPR,        0x08
+.equ CTX_RIP,        0x90
+.equ CTX_RFLAGS,     0xA0
+.equ CTX_RSPSLOT,    0xA8
+.equ CTX_SIZE,       184
+
+/* ---- ow_ps_capture_frame(OW_THREAD_CONTEXT* ctx) ----------------------- */
 .balign 16
     .globl ow_ps_capture_frame
     .type  ow_ps_capture_frame, %function
 ow_ps_capture_frame:
-    /* Save callee-saved registers + return address into the context block. */
-    stp     x19, x20, [x0, #0]
-    stp     x21, x22, [x0, #16]
-    stp     x23, x24, [x0, #32]
-    stp     x25, x26, [x0, #48]
-    stp     x27, x28, [x0, #64]
-    stp     x29, x30, [x0, #80]
+    stp     x19, x20, [x0, #CTX_GPR + 0]
+    stp     x21, x22, [x0, #CTX_GPR + 16]
+    stp     x23, x24, [x0, #CTX_GPR + 32]
+    stp     x25, x26, [x0, #CTX_GPR + 48]
+    stp     x27, x28, [x0, #CTX_GPR + 64]
+    stp     x29, x30, [x0, #CTX_GPR + 80]
     mov     x1, sp
-    str     x1, [x0, #96]        /* saved SP */
+    str     x1, [x0, #CTX_RESUME_RSP]
+    str     x1, [x0, #CTX_RSPSLOT]
+    /* return address = caller LR (x30). */
+    str     x30, [x0, #CTX_RIP]
+    /* capture PSTATE.DAIF. */
+    mrs     x2, daif
+    str     x2, [x0, #CTX_RFLAGS]
     ret
 
-/* ow_ps_resume_thread(OW_THREAD_CONTEXT* ctx) - restore + return to ctx. */
+/* ---- ow_ps_resume_thread(OW_THREAD_CONTEXT* ctx) ----------------------- */
 .balign 16
     .globl ow_ps_resume_thread
     .type  ow_ps_resume_thread, %function
 ow_ps_resume_thread:
-    ldp     x19, x20, [x0, #0]
-    ldp     x21, x22, [x0, #16]
-    ldp     x23, x24, [x0, #32]
-    ldp     x25, x26, [x0, #48]
-    ldp     x27, x28, [x0, #64]
-    ldp     x29, x30, [x0, #80]
-    ldr     x1, [x0, #96]
+    /* restore DAIF (interrupt-safe). */
+    ldr     x2, [x0, #CTX_RFLAGS]
+    msr     daif, x2
+    ldr     x1, [x0, #CTX_RESUME_RSP]
     mov     sp, x1
-    ret
+    ldp     x19, x20, [x0, #CTX_GPR + 0]
+    ldp     x21, x22, [x0, #CTX_GPR + 16]
+    ldp     x23, x24, [x0, #CTX_GPR + 32]
+    ldp     x25, x26, [x0, #CTX_GPR + 48]
+    ldp     x27, x28, [x0, #CTX_GPR + 64]
+    ldp     x29, x30, [x0, #CTX_GPR + 80]
+    /* return to saved Rip. */
+    ldr     x1, [x0, #CTX_RIP]
+    br      x1
 
-/* ow_ps_switch(old, new) - capture old, resume new. */
+/* ---- ow_ps_switch(old, new) -------------------------------------------- */
 .balign 16
     .globl ow_ps_switch
     .type  ow_ps_switch, %function
 ow_ps_switch:
-    stp     x19, x20, [x0, #0]
-    stp     x21, x22, [x0, #16]
-    stp     x23, x24, [x0, #32]
-    stp     x25, x26, [x0, #48]
-    stp     x27, x28, [x0, #64]
-    stp     x29, x30, [x0, #80]
+    /* capture old (x0). */
+    stp     x19, x20, [x0, #CTX_GPR + 0]
+    stp     x21, x22, [x0, #CTX_GPR + 16]
+    stp     x23, x24, [x0, #CTX_GPR + 32]
+    stp     x25, x26, [x0, #CTX_GPR + 48]
+    stp     x27, x28, [x0, #CTX_GPR + 64]
+    stp     x29, x30, [x0, #CTX_GPR + 80]
     mov     x2, sp
-    str     x2, [x0, #96]
+    str     x2, [x0, #CTX_RESUME_RSP]
+    str     x2, [x0, #CTX_RSPSLOT]
+    str     x30, [x0, #CTX_RIP]         /* return after ow_ps_switch */
+    mrs     x3, daif
+    str     x3, [x0, #CTX_RFLAGS]
+    /* resume new (x1). */
     mov     x0, x1
     b       ow_ps_resume_thread
 
-/* ow_ps_cold_thread_entry - cold-thread bootstrap. */
+/* ---- ow_ps_cold_thread_entry ------------------------------------------- */
 .balign 16
     .globl ow_ps_cold_thread_entry
     .type  ow_ps_cold_thread_entry, %function
 ow_ps_cold_thread_entry:
-    /* x19 = thread ptr (x86 used r12); call thread entry then halt. */
-    mov     x0, x19
+    mov     x0, x19             /* thread ptr */
     bl      ow_ps_cold_thread_trampoline
+    /* not reached */
     wfi
     b       .
 

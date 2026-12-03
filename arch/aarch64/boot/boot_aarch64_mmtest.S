@@ -1,0 +1,24 @@
+/* boot_aarch64_mmtest.S - reset entry for the AArch64 subsystem test image. */
+    .section .text.boot,"ax"
+    .globl _start
+    .type _start,%function
+_start:
+    msr daifset, #0xf
+    mrs x1, CurrentEL
+    lsr x1, x1, #2
+    cmp x1, #1
+    b.ne .Lpark
+    ldr x1, =__stack_top
+    mov sp, x1
+    ldr x1, =__bss_start
+    ldr x2, =__bss_end
+1:  cmp x1, x2
+    b.hs 2f
+    str xzr, [x1], #8
+    b 1b
+2:  bl ow_arch64_mmtest_main
+.Lpark:
+    msr daifset, #0xf
+    wfi
+    b .Lpark
+    .section .note.GNU-stack,"",%progbits
