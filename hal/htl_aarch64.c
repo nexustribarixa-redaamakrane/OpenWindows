@@ -224,6 +224,10 @@ void OwHalSmpHaltIPI(void) { __asm__ volatile("msr daifset,#0xf"); for(;;){__asm
 htl_device_t *OwHalGetPrimaryDisk(void) { return (htl_device_t*)0; }
 htl_device_t *OwHalGetSecureDisk(void) { return (htl_device_t*)0; }
 
+/* UART RX (PL011 FIFO). Real. */
+bool OwHalUartCanRead(void) { return (uart[PL011_FR / 4u] & PL011_FR_RXFE) == 0u; }
+char OwHalUartReadChar(void) { while (!OwHalUartCanRead()) { } return (char)(uart[PL011_DR / 4u] & 0xFFu); }
+
 /* ---- HAL entry --------------------------------------------------------- */
 OW_STATUS OwHalInitialize(void) {
     OwHalUartInitialize();
