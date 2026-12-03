@@ -72,6 +72,7 @@ KIRQL_OBJS = kirql/ow_kirql.o
 # Object files - Architecture interrupt-controller backends
 ARCH_OBJS = arch/ow_arch.o \
             arch/ow_irq_backend_x86_64.o \
+            arch/ow_irq_backend_aarch64.o \
             arch/ow_irq_backend_stub.o
 
 # Object files - Deferred procedure calls (NT-like DPC / work queue)
@@ -415,6 +416,12 @@ kirql/%.o: kirql/%.c
 
 # Architecture interrupt-controller backends
 arch/%.o: arch/%.c
+	@mkdir -p arch
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# AArch64 ("Arch64") backend lives in its per-ISA directory (Linux arch/<isa>/
+# style) but is linked into every build because arch/ow_arch.c references it.
+arch/ow_irq_backend_aarch64.o: arch/aarch64/kernel/ow_irq_backend_aarch64.c
 	@mkdir -p arch
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -1231,6 +1238,7 @@ sentinel/damagecntrl.c sentinel/fltrmgr.c \
                ps/ps.c ps/switch.S ps/owx_loader.c sync/ow_sync.c dpc/ow_dpc.c \
                                irql/ow_irql.c kirql/ow_kirql.c \
                 arch/ow_arch.c arch/ow_irq_backend_x86_64.c arch/ow_irq_backend_stub.c \
+                arch/aarch64/kernel/ow_irq_backend_aarch64.c \
                 kdb/kdb_core.c kdb/kdb_registry.c kdb/kdb_loader.c \
                kdb/kdb_manager.c kdb/kdb_assoc.c kdb/kdb_bridge.c \
                kdb/kdb_sweep.c kdb/kdb_exec.c \
@@ -1388,4 +1396,25 @@ emergency: $(EMERGENCY_OWX)
 	python tools/check_owx_entries.py $(EMERGENCY_DIR)
 
 .PHONY: all clean vm hosttest qemu qemu-emergency qemu-provenance qemu-argv qemu-bancat vbox vbox-image vdi vdi-test \
-        owx-entries emergency
+        owx-entries emergency arch64 arch64-clean arch64-qemu
+
+# ======================================================================
+# Arch64 port: AArch64 (ARM 64-bit), Linux-style per-ISA layout.
+# Multi-ISA code lives under arch/<isa>/; see arch/aarch64/README.md.
+# ======================================================================
+ARCH64_DIR = arch/aarch64
+ARCH64_OUT = build-arch64
+ARCH64_CC ?= clang
+ARCH64_LD ?= ld.lld
+ARCH64_QEMU ?= qemu-system-aarch64
+
+arch64:
+	$(MAKE) -C $(ARCH64_DIR) TOP=$(CURDIR) OUT=$(CURDIR)/$(ARCH64_OUT) \
+		CC=$(ARCH64_CC) LD=$(ARCH64_LD)
+
+arch64-clean:
+	$(MAKE) -C $(ARCH64_DIR) TOP=$(CURDIR) OUT=$(CURDIR)/$(ARCH64_OUT) clean
+
+arch64-qemu: arch64
+	$(ARCH64_QEMU) -machine virt -cpu cortex-a53 -nographic -no-reboot \
+		-kernel $(ARCH64_OUT)/openwinkrnl-aarch64.elf

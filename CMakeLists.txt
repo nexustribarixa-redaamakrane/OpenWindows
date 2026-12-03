@@ -240,6 +240,9 @@ set(KERNEL_COMMON_SOURCES
     irql/ow_irql.c
     arch/ow_arch.c
     arch/ow_irq_backend_x86_64.c
+    # AArch64 ("Arch64") backend; pure C, linked in every build because
+    # arch/ow_arch.c references it. Per-ISA location, Linux arch/<isa>/ style.
+    arch/aarch64/kernel/ow_irq_backend_aarch64.c
     arch/ow_irq_backend_stub.c
     # Virtual interrupt priority (KIRQL) owned by application contexts
     kirql/ow_kirql.c

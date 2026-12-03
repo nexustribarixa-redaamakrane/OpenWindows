@@ -458,7 +458,7 @@ void _start(void) {
      * execution contexts and is mediated by KDB.  They are independent state
      * machines: raising KIRQL must never change host IRQL. */
     {
-        OW_STATUS irqst = OwIrqlBackendInit(OW_ARCH_X86_64);
+        OW_STATUS irqst = OwIrqlBackendInit(OW_ARCH);
         if (ow_status_success(irqst)) irqst = OwIrqlInitialize();
         if (ow_status_success(irqst)) irqst = OwKirqlInitialize();
         if (ow_status_success(irqst)) {

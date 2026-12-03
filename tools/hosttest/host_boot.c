@@ -7033,13 +7033,22 @@ static void test_irql_kirql(void) {
   check_window("KIRQL init is idempotent",
                ow_status_success(OwKirqlInitialize()), true);
 
-  /* Architecture backends: only x86-64 has an implementation. */
+  /* Architecture backends: x86-64 and AArch64 have implementations;
+   * Nova64 remains an explicit unsupported stub. */
   check_window("x86-64 backend is supported",
                OwArchBackendSupported(OW_ARCH_X86_64), true);
-  check_window("AArch64 backend is explicitly unsupported",
-               OwArchBackendSupported(OW_ARCH_AARCH64), false);
+  check_window("AArch64 backend is supported",
+               OwArchBackendSupported(OW_ARCH_AARCH64), true);
   check_window("Nova64 backend is explicitly unsupported",
                OwArchBackendSupported(OW_ARCH_NOVA64), false);
+  check_window("AArch64 backend accepts a valid level",
+               OwIrqBackendAarch64SetIrql((uint64_t)IRQL_NO_BLOCK), true);
+  check_eq("AArch64 backend reports the installed mask level",
+           (unsigned long)OwIrqBackendAarch64GetIrql(), (unsigned long)IRQL_NO_BLOCK);
+  check_window("AArch64 backend refuses a level above the domain",
+               OwIrqBackendAarch64SetIrql((uint64_t)((int64_t)IRQL_MAXIMUM + 1)), false);
+  check_window("AArch64 backend refuses a level below the domain",
+               OwIrqBackendAarch64SetIrql((uint64_t)((int64_t)IRQL_MINIMUM - 1)), false);
   check_window("x86-64 backend accepts a valid level",
                OwIrqBackendX86SetIrql((uint64_t)IRQL_NO_BLOCK), true);
   check_eq("x86-64 backend reports the installed mask level",

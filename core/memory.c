@@ -5,6 +5,7 @@
 #include "../inc/ow_memory.h"
 #include "../inc/owkmsan.h"
 #include "../inc/ow_irql.h"
+#include "../inc/ow_mmu.h"
 #include "../kirql/ow_kirql_internal.h"
 #include "../lib/kalloc.h"
 
@@ -120,11 +121,7 @@ OW_STATUS OwMemInitialize(void) {
   /* Capture the running root while CR3 still holds the loader's identity map;
    * every per-process address space mirrors this one. */
   s_BootPml4 = 0;
-  {
-    uint64_t cr3;
-    __asm__ volatile("movq %%cr3, %0" : "=r"(cr3));
-    s_BootPml4 = cr3;
-  }
+  s_BootPml4 = ow_mmu_read_root();
 #endif
   /* Register the static frame arena: physical base (identity-mapped), full
    * extent, and the live counter the allocator advances on every allocation. */
@@ -528,9 +525,7 @@ bool      OwMemVerifyMirror(uint64_t A, uint64_t B, uint64_t Va) {
 #else
 
 static uint64_t mem_read_cr3(void) {
-  uint64_t cr3;
-  __asm__ volatile("movq %%cr3, %0" : "=r"(cr3));
-  return cr3;
+  return ow_mmu_read_root();
 }
 
 uint64_t OwMemGetCurrentPml4(void) { return mem_read_cr3(); }
@@ -541,7 +536,7 @@ void OwMemSetCurrentPml4(uint64_t Pml4Phys) {
    * happens on every scheduler switch.  The common case is resuming a thread
    * that already owns the active root, so compare first. */
   if (mem_read_cr3() == Pml4Phys) return;
-  __asm__ volatile("movq %0, %%cr3" : : "r"(Pml4Phys) : "memory");
+  ow_mmu_write_root(Pml4Phys);
 }
 
 uint64_t OwMemAllocPageTable(void) {
@@ -672,7 +667,7 @@ OW_STATUS OwMemMapPage(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags) 
   pte = ow_mem_walk(pml4, va, true, user);
   if (!pte) return OW_ERR_INSUFFICIENT;
   *pte = (pa & OW_PAGE_ADDR_MASK) | ((uint64_t)flags | OW_PAGE_PRESENT);
-  __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+  ow_mmu_invalidate(va);
   return OW_SUCCESS;
 }
 
@@ -682,7 +677,7 @@ OW_STATUS OwMemUnmapPage(uint64_t pml4, uint64_t va) {
   pte = ow_mem_walk(pml4, va, false, false);
   if (!pte || (*pte & OW_PAGE_PRESENT) == 0) return OW_ERR_NOT_FOUND;
   *pte = 0;
-  __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+  ow_mmu_invalidate(va);
   return OW_SUCCESS;
 }
 
@@ -704,7 +699,7 @@ OW_STATUS OwMemSetUserAccessibleIn(uint64_t pml4, uint64_t va) {
   } else {
     *pte |= OW_PAGE_USER;
   }
-  __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+  ow_mmu_invalidate(va);
   return OW_SUCCESS;
 }
 

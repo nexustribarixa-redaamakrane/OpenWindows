@@ -78,7 +78,8 @@ raise is matched.
 | `kirql/ow_kirql_internal.h`, `kirql/ow_kirql.c` | per-context KIRQL table and API implementation |
 | `arch/ow_arch.c` | backend selection/registry |
 | `arch/ow_irq_backend_x86_64.c` | supported x86-64 backend: logical level -> interrupt mask + IF critical section |
-| `arch/ow_irq_backend_stub.c` | explicit unsupported stubs (AArch64, Nova64) |
+| `arch/ow_irq_backend_stub.c` | explicit unsupported stubs (Nova64; unknown archs) |
+| `arch/aarch64/kernel/ow_irq_backend_aarch64.c` | supported AArch64 backend: logical level -> shadow translation + PSTATE.DAIF.I critical section |
 | `kdb/kdb_irql.c` | KDB mediation: ownership checks, KIRQL forwarding, migration, host-IRQL protection |
 | `docs/OWIRQL-KIRQL.md` | this document |
 
@@ -168,7 +169,7 @@ table.
 
 `OW_IRQ_ARCH_BACKEND` is a table of function pointers installed by
 `OwIrqlBackendInit()`.  Generic IRQL contains **no** interrupt-controller
-instructions.  **x86-64 supported**; **AArch64 explicitly unsupported**;
+instructions.  **x86-64 supported**; **AArch64 supported** (see `arch/aarch64/kernel/ow_irq_backend_aarch64.c`);
 **Nova64 / NARCH64 explicitly unsupported stub** (`Supported=false`, ops refuse;
 no fabricated Nova64 behavior).  Unsupported targets return
 `OW_ERR_UNSUPPORTED` / `OW_ERR_IRQL_UNSUPPORTED_ARCH`; no level is silently
@@ -346,7 +347,7 @@ Limitations:
 
 - No real APIC/IO-APIC priority-register programming (logical shadow mask;
   local APIC MMIO mapped but unused; 8259 PIC used).
-- AArch64 / Nova64 interface-only; no backend.
+- Nova64 interface-only; no backend. (AArch64 now has a backend; see `arch/aarch64/`.)
 - Not hardware-SMP-validated; single-CPU kernel; one KIRQL table lock;
   unbound host threads share host context 0 (documented safe restriction).
 - No async/blocking-I/O completion API exists to gate; DPC callbacks reuse the

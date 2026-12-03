@@ -1143,7 +1143,12 @@ void OwPsScheduleNext(void) {
      * straight to the freshly-woken thread. */
 #ifndef OW_HOST_HAL
     for (;;) {
+#if defined(__aarch64__)
+        __asm__ volatile("msr daifclr, #2"); /* unmask IRQ */
+        __asm__ volatile("wfi");
+#else
         __asm__ volatile("sti; hlt");
+#endif
     }
 #else
     for (;;) { }

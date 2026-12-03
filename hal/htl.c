@@ -2,6 +2,7 @@
 #include "../inc/ow_hal.h"
 #include "../inc/ow_io.h"
 #include "../inc/ow_mem.h"
+#include "../inc/ow_mmu.h"
 #include "../lib/kalloc.h"
 
 /* ---- NX (No-Execute) support --------------------------------------------
@@ -73,12 +74,16 @@ void OwHalSetupUserMode(void) {
 
     gdtr.Limit = (uint16_t)(sizeof(ow_gdt) - 1u);
     gdtr.Base  = (uint64_t)(uintptr_t)ow_gdt;
+#if !defined(__aarch64__)
+    /* x86-64: load GDT + task register.  AArch64 has no GDT/TR; compiled out. */
     __asm__ volatile("lgdt %0" : : "m"(gdtr) : "memory");
-
     {
         uint16_t sel = OW_GDT_TSS;
-        __asm__ volatile("ltr %0" : : "r"(sel));
+        __asm__ volatile("ltr %0" : : "r"((unsigned)sel));
     }
+#else
+    (void)gdtr;
+#endif
 }
 
 /* Repoint TSS.RSP0 at the current user thread's kernel stack before it is
@@ -132,7 +137,7 @@ void OwHalMemSetUserAccessible(uint64_t VirtualAddress) {
     uint64_t* pd;
     uint64_t  pde;
 
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    cr3 = ow_mmu_read_root();
     pml4 = (uint64_t*)cr3;
 
     /* U/S is checked on EVERY level of the x86-64 page walk, not just the
@@ -150,7 +155,7 @@ void OwHalMemSetUserAccessible(uint64_t VirtualAddress) {
     pd = (uint64_t*)(pdpt[pdpti] & 0x000FFFFFFFFFF000ull);
     pde = pd[pdi];
     pd[pdi] = pde | 4ull;                     /* set U/S on PDE (leaf gate) */
-    __asm__ volatile("invlpg (%0)" : : "r"(VirtualAddress) : "memory");
+    ow_mmu_invalidate(VirtualAddress);
 }
 
 #define MAX_MMIO_RANGES 32U
@@ -357,6 +362,11 @@ uint64_t OwHalUptimeMs(void) { return g_kernel_uptime_ms; }
  * (the boot loader enabled paging long before this runs), and EFER.NXE only
  * has a defined meaning while paging is on. */
 void OwHalEnableMemoryNx(void) {
+#if defined(__aarch64__)
+    /* AArch64 has no EFER MSR; NX/XN is per-page-table-entry (PXN/UXN).
+     * No MSR to toggle - recorded as a no-op for compilation. */
+    s_nx_enabled = 1u;
+#else
     uint32_t lo, hi;
 
     __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(OW_MSR_EFER));
@@ -366,6 +376,7 @@ void OwHalEnableMemoryNx(void) {
                          : "memory");
     }
     s_nx_enabled = 1u;
+#endif
 }
 
 bool OwHalMemoryNxEnabled(void) {

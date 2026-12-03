@@ -5,6 +5,18 @@ primary implementation is C99 plus x86 assembly; it builds a PE kernel image
 and packages it in the project-specific OWX format. It is not a Linux
 compatibility layer or a production-ready general-purpose operating system.
 
+**Arch64 port.** An AArch64 (ARM 64-bit, "Arch64") port lives in
+`arch/aarch64/` using Linux's multi-ISA layout (`arch/<isa>/` + shared
+`inc/`; `OW_ARCH` selects the ISA like Linux `ARCH=`). `make arch64` builds a
+bootable `openwinkrnl-aarch64.elf`, `make arch64-qemu` boots it under
+QEMU `virt`, and the shared IRQL/KIRQL engines run on an AArch64
+interrupt backend (`OW_ARCH_AARCH64`). See `arch/aarch64/README.md` for what
+is implemented versus scaffolded. All shared architecture-neutral kernel C
+compiles for `aarch64-none-elf`; per-ISA MMU hooks (`inc/ow_mmu.h`) and
+per-ISA AArch64 `hal/`+`ps/` asm scaffolds are provided. Verified on QEMU
+`virt`: full-kernel boot on AArch64 is NOT yet complete - only the minimal
+IRQL/KIRQL slice is booted; x86-64 remains the fully-booted kernel.
+
 ## What is implemented
 
 The kernel tree contains startup and object/memory code (`core/`), interrupt

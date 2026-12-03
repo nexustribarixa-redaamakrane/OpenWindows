@@ -19,6 +19,7 @@
 #include "../inc/ow_mem.h"
 #include "../inc/ow_memory.h"
 #include "../inc/ow_pgfault.h"
+#include "../inc/ow_mmu.h"
 #include "../inc/ow_ps.h"
 #include "../inc/ow_kdb.h"
 #include "../inc/ow_irql.h"
@@ -39,11 +40,10 @@ static bool         s_Audited;   /* one-shot NX/U-S/window audit, see resolver *
 /* ---------------------------------------------------------------------- */
 uint64_t OwPfReadCr2(void) {
 #ifndef OW_HOST_HAL
-    uint64_t cr2;
-    __asm__ volatile("movq %%cr2, %0" : "=r"(cr2));
-    return cr2;
+    /* x86-64 CR2 / AArch64 FAR_EL1 page-fault address. */
+    return ow_mmu_pf_addr();
 #else
-    /* No CPU, no CR2: the host build only exercises the classifier. */
+    /* No CPU, no fault address: the host build only exercises the classifier. */
     return 0;
 #endif
 }

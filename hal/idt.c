@@ -178,7 +178,14 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
     int i;
     uint32_t lo, hi;
 
+#if defined(__aarch64__)
+    /* AArch64: virtual counter CNTPCT_EL0. */
+    uint64_t tsc = 0;
+    __asm__ volatile ("mrs %0, cntpct_el0" : "=r"(tsc) : : "memory");
+    lo = (uint32_t)tsc; hi = (uint32_t)(tsc >> 32);
+#else
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+#endif
     msg = OwCrashPickDiagnosticMessage(
         (((uint64_t)hi << 32) | (uint64_t)lo) ^ ((uint64_t)Code << 16),
         g_crash_autoreboot, g_crash_kdump, RecoveryStatus, TelemetryStatus,
@@ -334,8 +341,13 @@ void OwHalCommonInterruptHandler(ow_hal_frame_t* Frame) {
     OwHalCrashScreen(Name, vec);
 
     for (;;) {
+#if defined(__aarch64__)
+        __asm__ volatile("msr daifset, #0xf");
+        __asm__ volatile("wfi");
+#else
         __asm__ volatile("cli");
         __asm__ volatile("hlt");
+#endif
     }
 }
 
@@ -365,6 +377,11 @@ void OwHalIdtInit(uint16_t KernelCodeSelector) {
 
     IdtPtr.Limit = (uint16_t)((OW_IDT_ENTRIES * 16U) - 1U);
     IdtPtr.Base  = (uint64_t)(uintptr_t)&ow_idt_table[0];
+    /* x86-64 LIDT; AArch64 uses VBAR_EL1 (msr vbar_el1) - no IDT. */
+#if !defined(__aarch64__)
     __asm__ volatile("lidt %0" : : "m"(IdtPtr) : "memory");
+#else
+    (void)IdtPtr;
+#endif
     ow_idt_loaded = 1;
 }
