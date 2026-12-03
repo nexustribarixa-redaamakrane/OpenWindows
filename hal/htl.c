@@ -79,7 +79,7 @@ void OwHalSetupUserMode(void) {
     __asm__ volatile("lgdt %0" : : "m"(gdtr) : "memory");
     {
         uint16_t sel = OW_GDT_TSS;
-        __asm__ volatile("ltr %0" : : "r"((unsigned)sel));
+        __asm__ volatile("ltr %0" : : "r"(sel));
     }
 #else
     (void)gdtr;
