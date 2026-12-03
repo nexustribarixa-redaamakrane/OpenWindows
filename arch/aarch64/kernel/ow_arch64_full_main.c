@@ -23,7 +23,7 @@ void OwHalGicInit(void);
 int  OwHalTimerInit(uint32_t hz);
 
 /* Shared kernel entry (core/main.c). */
-void _start(void);
+void OwKernelMain(void);
 
 static void install_vectors(void) {
     __asm__ volatile ("msr vbar_el1, %0; isb" : : "r"(ow_aarch64_vectors) : "memory");
@@ -59,8 +59,8 @@ void ow_arch64_full_main(void) {
     OwHalUartWriteString("[timer] CNTP 1000 Hz, IRQ unmasked\n");
 
     /* 6. transfer to shared kernel. */
-    OwHalUartWriteString("[boot] -> _start (shared OpenWindows kernel)\n");
-    _start();
+    OwHalUartWriteString("[boot] -> OwKernelMain (shared OpenWindows kernel)\n");
+    OwKernelMain();
 
     /* not reached */
     for (;;) { __asm__ volatile ("wfi"); }

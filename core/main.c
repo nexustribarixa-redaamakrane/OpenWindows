@@ -437,7 +437,12 @@ static OW_PROCESS_OBJECT* boot_launch_init(const char* image_name,
     return oproc;
 }
 
-void _start(void) {
+/* Canonical shared kernel entry.  `_start` (x86-64 link entry, and AArch64
+ * boot) transfers here; this is NOT a separate implementation. */
+void OwKernelMain(void);   /* fwd */
+void _start(void) { OwKernelMain(); }
+
+void OwKernelMain(void) {
     /* Pin the boot monitor; the log console lives below it */
     OwHalVgaInitialize();
     boot_logo();

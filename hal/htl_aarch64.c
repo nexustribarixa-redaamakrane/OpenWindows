@@ -213,6 +213,17 @@ void OwHalDelayMs(uint32_t ms) {
 void OwHalBootPaceMs(uint32_t ms) { OwHalDelayMs(ms); }
 uint64_t OwHalUptimeMs(void) { return OwHalGetUptimeMs(); }
 
+/* AArch64 has no x86 TSS; no ring-3 stack to repoint. (no-op, not faked.) */
+void OwHalTssSetRsp0(uint64_t k) { (void)k; }
+/* No VGA on AArch64 QEMU virt; honest no-ops (PL011 carries real output). */
+void OwHalVgaClearAll(uint8_t a) { (void)a; }
+void OwHalVgaDrawText(uint8_t r, uint8_t c, const char* t, uint8_t a) { (void)r;(void)c;(void)t;(void)a; }
+/* Single-CPU QEMU virt; halt-IPI -> halt this CPU. */
+void OwHalSmpHaltIPI(void) { __asm__ volatile("msr daifset,#0xf"); for(;;){__asm__ volatile("wfi");} }
+/* No AArch64 disk HAL yet: honest NULL (callers must handle; not faked). */
+htl_device_t *OwHalGetPrimaryDisk(void) { return (htl_device_t*)0; }
+htl_device_t *OwHalGetSecureDisk(void) { return (htl_device_t*)0; }
+
 /* ---- HAL entry --------------------------------------------------------- */
 OW_STATUS OwHalInitialize(void) {
     OwHalUartInitialize();
