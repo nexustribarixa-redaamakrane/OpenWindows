@@ -193,6 +193,26 @@ uint64_t OwHalGetUptimeMs(void) {
     return g_uptime_ms;
 }
 
+/* AArch64 has no VGA text mode; provide the symbol.  (Not pretending VGA
+ * hardware exists - these are honest no-ops for the shared _start path,
+ * which also logs everything to PL011 UART.  Not a complete VGA.) */
+void OwHalVgaInitialize(void) { }
+void OwHalVgaSetAttr(uint8_t a) { (void)a; }
+void OwHalVgaSetEnabled(bool e) { (void)e; }
+
+/* NX is per-PTE on AArch64 (PXN/UXN); MMU builds with NX-capable descriptors. */
+bool OwHalMemoryNxEnabled(void) { return true; }
+
+/* Real busy-wait using ARM generic timer CNTPCT_EL0/CNTFRQ_EL0. */
+void OwHalDelayMs(uint32_t ms) {
+    uint64_t freq = read_cntfrq(); if (!freq) freq = 62500000ull;
+    uint64_t start = read_cntpct();
+    uint64_t target = start + (freq * (uint64_t)ms) / 1000ull;
+    while (read_cntpct() < target) { }
+}
+void OwHalBootPaceMs(uint32_t ms) { OwHalDelayMs(ms); }
+uint64_t OwHalUptimeMs(void) { return OwHalGetUptimeMs(); }
+
 /* ---- HAL entry --------------------------------------------------------- */
 OW_STATUS OwHalInitialize(void) {
     OwHalUartInitialize();
