@@ -1,37 +1,63 @@
 # build_sibling_libs.ps1 - build sibling superunicode + vip + OpenWindows-Storage
-# for AArch64 as STATIC LIBRARIES (.a) with their OWN CMake, to link instead of
-# scraping sibling sources monolithically.  clang --target=aarch64-none-elf,
-# freestanding, my arch/aarch64/include/freestanding on the path.  MinGW Makefiles
-# (not MSVC/Visual Studio) + only *_static/vip/owfs targets (skip test tools).
+# as AArch64-none-elf STATIC LIBRARIES using clang + llvm-ar into a CLEAN dir.
+#
+# (Replaces relying on sibling CMake's per-target ARCHIVE_OUTPUT_DIRECTORY /
+#  in-tree bin outputs, which silently dropped libs / pulled MSVC .obj.  We
+#  compile sibling freestanding sources ourselves and `llvm-ar rcs`.)
+#
+# Sibling CMake can still be used (see git history); this is the robust path.
 param(
   [string]$SrcRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')),
   [string]$Clang   = 'C:\Program Files\LLVM\bin\clang.exe',
+  [string]$Ar      = 'C:\Program Files\LLVM\bin\llvm-ar.exe',
   [string]$OutDir  = ''
 )
 $SIB = (Resolve-Path (Join-Path $SrcRoot '..')).Path
 if ([string]::IsNullOrEmpty($OutDir)) { $OutDir = Join-Path $SrcRoot 'build-arch64-full\sibling-libs' }
+if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$env:PATH = "C:\w64devkit\bin;C:\Program Files\LLVM\bin;$env:PATH"
 $freestanding = Join-Path $SrcRoot 'arch\aarch64\include\freestanding'
-$cflags = "--target=aarch64-none-elf -ffreestanding -mgeneral-regs-only -mstrict-align -nostdlib -I$freestanding -I$SrcRoot\inc"
+$SU = Join-Path $SIB 'superunicode'
+$incs = @("-I$freestanding","-I$SrcRoot\inc","-I$SU\include","-I$SU\sust\include","-I$SU\sutf\include","-I$SU\suf\include","-I$SU\suf\include\suf","-I$SU\superunicode_extended\include","-I$SU\include\sust","-I$SU\include\sutf","-I$SIB\vip","-I$SIB\OpenWindows-Storage\common\include","-I$SIB\OpenWindows-Storage\owfs\include","-I$SIB\OpenWindows-Storage\usfs\include","-I$SrcRoot\build-cmake4\generated","-I$SrcRoot\build-generated\generated")
+$cflags = @('--target=aarch64-none-elf','-ffreestanding','-nostdlib','-std=c99','-O1','-mstrict-align')
 
-function Build-Sibling($name, $src, $build, $targets) {
-  Write-Host "== $name =="
-  if (Test-Path $build) { Remove-Item -Recurse -Force $build }
-  & cmake -S $src -B $build -G 'MinGW Makefiles' "-DCMAKE_C_COMPILER=$Clang" "-DCMAKE_C_FLAGS=$cflags" "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=$build" -DCMAKE_SYSTEM_NAME=Generic 2>&1 | Select-Object -Last 1
-  if ($LASTEXITCODE -ne 0) { Write-Host "  CONFIGURE FAILED"; return }
-  & cmake --build $build --target @targets 2>&1 | Select-Object -Last 1
-  # copy produced .a
-  Get-ChildItem -Recurse -Filter *.a -Path $build -ErrorAction SilentlyContinue | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $OutDir $_.Name) -Force; Write-Host ("  lib {0}" -f $_.Name)
-  }
-
+function Get-CFiles([string]$p,[switch]$r){
+  if(-not(Test-Path $p)){return @()}
+  $g=if($r){Get-ChildItem -Recurse -Include *.c -Path $p -EA SilentlyContinue | Where-Object { $_.FullName -notmatch '\\(build|tests?|test|compat|unified|tools|template|sdk|plugin)\\' }}else{Get-ChildItem -Include *.c -Path ($p + '\\*') -EA SilentlyContinue}
+  @($g|ForEach-Object FullName)
 }
 
-Build-Sibling 'superunicode' (Join-Path $SIB 'superunicode') (Join-Path $OutDir 'su-build') @('suas_static','suts_static','sust_static','sutf_static','sutr_static','superunicode_static','superunicode_extended_static')
-Build-Sibling 'vip' (Join-Path $SIB 'vip') (Join-Path $OutDir 'vip-build') @('vip')
-Build-Sibling 'OpenWindows-Storage' (Join-Path $SIB 'OpenWindows-Storage') (Join-Path $OutDir 'ows-build') @('owfs','usfs','ow_common')
+function Build-Ar([string]$name,[string[]]$srcs,[string]$libname){
+  Write-Host ("== {0} ==" -f $name)
+  $od = Join-Path $OutDir ($name + '-obj'); New-Item -ItemType Directory -Force -Path $od | Out-Null
+  $objs=@(); $n=0; $f=0
+  foreach($s in ($srcs | Sort-Object -Unique)){
+    if(-not $s){continue}; $n++
+    $o = Join-Path $od ("o{0}.o" -f $n)
+    $err = & $Clang @cflags @incs -c $s -o $o 2>&1
+    if($LASTEXITCODE -ne 0){ $f++; Write-Host ("  CFAIL {0}" -f (Split-Path $s -Leaf)) } else { $objs += $o }
+  }
+  $lib = Join-Path $OutDir $libname
+  if($objs.Count -gt 0){ & $Ar rcs $lib @objs; Write-Host ("  {0}  ({1} obj, {2} failed)" -f $libname,$objs.Count,$f) }
+  else { Write-Host ("  {0} NOT created (0 obj)" -f $libname) }
+}
+
+# ---- superunicode (everything freestanding; exclude non-freestanding suf_builder/suf_conv) ----
+$suSrcs = @()
+foreach($p in @("$SU\src","$SU\sutf\src","$SU\sust\src","$SU\suf\src","$SU\superunicode_extended\src")){ $suSrcs += Get-CFiles $p -r }
+$suSrcs += (Join-Path $SU 'suf\src\suf_parser.c'),(Join-Path $SU 'sutf\src\sucs_mode.c'),(Join-Path $SU 'sutf\src\sutf8.c')
+$suSrcs = $suSrcs | Where-Object { $_ -notmatch '\b(suf_builder|suf_conv|extsucs_ucd_names)\b' }
+Build-Ar 'superunicode' $suSrcs 'libsuperunicode.a'
+
+# ---- vip ----
+Build-Ar 'vip' @((Join-Path $SIB 'vip\univip_fvip.c')) 'libvip.a'
+
+# ---- OpenWindows-Storage ----
+$owsCommon = Get-CFiles (Join-Path $SIB 'OpenWindows-Storage\common\src')
+Build-Ar 'ow_common' $owsCommon 'libow_common.a'
+Build-Ar 'owfs' (Get-CFiles (Join-Path $SIB 'OpenWindows-Storage\owfs\src')) 'libowfs.a'
+Build-Ar 'usfs' (Get-CFiles (Join-Path $SIB 'OpenWindows-Storage\usfs\src')) 'libusfs.a'
 
 Write-Host ("`nsibling libs in {0}:" -f $OutDir)
-Get-ChildItem -Filter *.a $OutDir -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("  {0}" -f $_.Name) }
+Get-ChildItem -Filter *.a $OutDir -EA SilentlyContinue | ForEach-Object { Write-Host ("  {0}" -f $_.Name) }

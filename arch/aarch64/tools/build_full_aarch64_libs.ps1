@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
 $superunicode = Join-Path $SIB 'superunicode'; $vipDir = Join-Path $SIB 'vip'; $ows = Join-Path $SIB 'OpenWindows-Storage'; $owe = Join-Path $SIB 'OpenWindows-Essentials'
 $freestanding = Join-Path $SrcRoot 'arch\aarch64\include\freestanding'
-$flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-std=c99','-O1','-mgeneral-regs-only','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64',
+$flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-std=c99','-O1','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64',
   "-I$SrcRoot\inc","-I$SrcRoot\inc\bancode","-I$SrcRoot\bancode","-I$SrcRoot\arch\aarch64\include","-I$freestanding",
   "-I$superunicode\include","-I$superunicode\sust\include","-I$superunicode\sutf\include","-I$superunicode\suf\include","-I$superunicode\superunicode_extended\include",
   "-I$superunicode\include\sust","-I$superunicode\include\sutf","-I$superunicode\suf\include\suf",
@@ -60,7 +60,7 @@ $elf = Join-Path $OutDir 'openwinkrnl-aarch64-full.elf'
 $ldScript = Join-Path $SrcRoot 'arch\aarch64\kernel\vmlinux.lds'
 $objArr = $objs.ToArray()
 Write-Host ("linking {0} objs + {1} sibling .a" -f $objArr.Count, $libs.Count)
-& $Lld -nostdlib -static -T $ldScript -o $elf @objArr --start-group @libs --end-group
+& $Lld -nostdlib -static -T $ldScript -e ow_arch64_full_start -o $elf @objArr --start-group @libs --end-group
 Write-Host ("link={0} -> {1}" -f $LASTEXITCODE, $elf)
 
 # ---- optional QEMU full boot -------------------------------------------

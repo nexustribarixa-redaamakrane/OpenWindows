@@ -208,7 +208,7 @@ void OwHalDelayMs(uint32_t ms) {
     uint64_t freq = read_cntfrq(); if (!freq) freq = 62500000ull;
     uint64_t start = read_cntpct();
     uint64_t target = start + (freq * (uint64_t)ms) / 1000ull;
-    while (read_cntpct() < target) { }
+    { uint64_t guard = 0; while (read_cntpct() < target) { if (++guard > 4000000000ull) break; } }
 }
 void OwHalBootPaceMs(uint32_t ms) { OwHalDelayMs(ms); }
 uint64_t OwHalUptimeMs(void) { return OwHalGetUptimeMs(); }
