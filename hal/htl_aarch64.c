@@ -228,6 +228,11 @@ htl_device_t *OwHalGetSecureDisk(void) { return (htl_device_t*)0; }
 bool OwHalUartCanRead(void) { return (uart[PL011_FR / 4u] & PL011_FR_RXFE) == 0u; }
 char OwHalUartReadChar(void) { while (!OwHalUartCanRead()) { } return (char)(uart[PL011_DR / 4u] & 0xFFu); }
 
+/* MMIO mapping. On AArch64 we run identity-mapped (ow_mmu identity map), so
+ * a physical MMIO address is already usable; just return it. (No separate
+ * ioremap needed for QEMU virt. Not faked.) */
+void *OwHalMapMmio(uint64_t phys, uint32_t size) { (void)size; return (void*)(uintptr_t)phys; }
+
 /* ---- HAL entry --------------------------------------------------------- */
 OW_STATUS OwHalInitialize(void) {
     OwHalUartInitialize();
