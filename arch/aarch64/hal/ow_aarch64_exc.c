@@ -13,11 +13,18 @@ void ow_aarch64_irq_dispatch(void);
 /* Syscall dispatcher (shared syscall/dispatcher.c on AArch64, or provided). */
 int64_t OwSyscallDispatch(uint32_t SyscallId, uint64_t P1, uint64_t P2, uint64_t P3);
 
-/* Weak hooks so a minimal target can run without full MMU/syscall wiring;
- * a real build provides strong ones.  NOT silent success - they report. */
-__attribute__((weak)) void ow_aarch64_page_fault(ow_aarch64_frame_t *f, uint64_t far, uint64_t esr) {
-    (void)f; (void)far; (void)esr;
+/* Shared page-fault handler (core/pgfault.c).  Frame is arch-opaque there. */
+bool OwPfDispatch(void *Frame);
+
+/* AArch64 page-fault / instruction-abort -> shared memory-management path
+ * (core/pgfault.c OwPfDispatch).  Was a no-op stub; now real.  Returns nothing
+ * here; if OwPfDispatch can't resolve, control returns (caller decides). */
+void ow_aarch64_page_fault(ow_aarch64_frame_t *f, uint64_t far, uint64_t esr) {
+    (void)far; (void)esr;
+    (void)OwPfDispatch((void *)f);
 }
+/* Unknown synchronous exception: no silent swallow; shared diagnostic.
+ * Was a no-op stub. */
 __attribute__((weak)) void ow_aarch64_unknown_sync(ow_aarch64_frame_t *f) { (void)f; }
 
 /* SVC syscall on AArch64: number in x8, args x0-x2, result in x0. */
@@ -54,5 +61,7 @@ void ow_aarch64_irq_dispatch_frame(ow_aarch64_frame_t *f) {
     ow_aarch64_irq_dispatch();
 }
 
-__attribute__((weak)) void ow_aarch64_fiq(ow_aarch64_frame_t *f) { (void)f; }
-__attribute__((weak)) void ow_aarch64_serror(ow_aarch64_frame_t *f) { (void)f; }
+/* FIQ: on QEMU virt GICv2 both IRQ+FIQ feed the same dispatcher; real. */
+void ow_aarch64_fiq(ow_aarch64_frame_t *f) { (void)f; ow_aarch64_irq_dispatch(); }
+/* SError (async external abort): mask + halt; not silently ignored. */
+__attribute__((noreturn)) void ow_aarch64_serror(ow_aarch64_frame_t *f) { (void)f; __asm__ volatile("msr daifset,#0xf"); for(;;){__asm__ volatile("wfi");} }

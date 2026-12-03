@@ -13,7 +13,7 @@ $objDir = Join-Path $OUT 'obj'; New-Item -ItemType Directory -Force -Path $objDi
 
 $flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-std=c99','-O1','-mgeneral-regs-only','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64',
   "-I$SrcRoot\inc","-I$SrcRoot\inc\bancode","-I$SrcRoot\bancode","-I$SrcRoot\arch\aarch64\include",
-  "-I$SIB\superunicode\include","-I$SIB\superunicode\sust\include","-I$SIB\superunicode\sutf\include","-I$SIB\superunicode\superunicode_extended\include","-I$SIB\superunicode\sust\include","-I$SIB\superunicode\sutf\include",
+  "-I$SIB\superunicode\include","-I$SIB\superunicode\sust\include","-I$SIB\superunicode\sutf\include","-I$SIB\superunicode\superunicode_extended\include","-I$SIB\superunicode\suf\include","-I$SIB\superunicode\sust\include","-I$SIB\superunicode\sutf\include",
   "-I$SIB\superunicode\include\sust","-I$SIB\superunicode\include\sutf",
   "-I$SIB\vip","-I$SIB\OpenWindows-Storage\common\include","-I$SIB\OpenWindows-Storage\owfs\include","-I$SIB\OpenWindows-Storage\usfs\include",
   "-I$SrcRoot\build-cmake4\generated","-I$SrcRoot\build-generated\generated")
@@ -36,6 +36,7 @@ $arch = @(
  "$SrcRoot\arch\aarch64\ps\switch_aarch64.S",
  "$SrcRoot\arch\aarch64\mm\mmu_aarch64.c",
  "$SrcRoot\arch\aarch64\kernel\ow_arch64_full_main.c",
+ "$SrcRoot\arch\aarch64\kernel\ow_irq_backend_aarch64.c",
  "$SrcRoot\arch\aarch64\kernel\ow_string_aarch64.c",
  "$SrcRoot\arch\aarch64\hal\ow_aarch64_exc.c",
  "$SrcRoot\hal\htl_aarch64.c"
@@ -45,7 +46,7 @@ $arch = $arch | Where-Object { Test-Path $_ }
 
 # sibling superunicode: FULL recursive scan of src + sutf
 $sib = @()
-foreach ($p in @("$SIB\superunicode\src","$SIB\superunicode\sutf\src","$SIB\superunicode\sust\src")) {
+foreach ($p in @("$SIB\superunicode\src","$SIB\superunicode\sutf\src","$SIB\superunicode\sust\src","$SIB\superunicode\suf\src")) {
   if (Test-Path $p) { Get-ChildItem -Recurse -Include *.c -Path $p -ErrorAction SilentlyContinue | ForEach-Object { $sib += $_.FullName } }
 }
 $sib += (Join-Path $SIB 'superunicode\superunicode_extended\src\suf_parser.c')
