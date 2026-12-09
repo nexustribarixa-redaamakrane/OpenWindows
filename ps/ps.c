@@ -17,6 +17,49 @@
 #include "../inc/ow_kdb.h"
 #include "../kirql/ow_kirql_internal.h"
 #include "../hal/idt.h"
+#if defined(__aarch64__)
+#include "../arch/aarch64/include/asm/ow_aarch64_frame.h"
+/* AArch64 preempt-resume trampoline (arch/aarch64/hal/interrupts_aarch64.S). */
+void ow_aarch64_eret_restore(void *frame);
+extern uint64_t ow_mmu_clone_kernel_l0(void);
+extern void ow_mmu_switch_ttbr0(uint64_t phys);
+extern uint64_t ow_mmu_current_ttbr0(void);
+static uint64_t s_aarch64_boot_ttbr0;
+static void ow_ps_aarch64_switch_as(uint32_t ProcessId) {
+    OW_PROCESS_OBJECT *p;
+    uint64_t ttbr0;
+    if (s_aarch64_boot_ttbr0 == 0) s_aarch64_boot_ttbr0 = ow_mmu_current_ttbr0();
+    ttbr0 = s_aarch64_boot_ttbr0;
+    p = OwPsGetProcessById(ProcessId);
+    if (p && p->Pml4Phys != 0) {
+        ttbr0 = p->Pml4Phys;
+    }
+    if (ttbr0 != 0) ow_mmu_switch_ttbr0(ttbr0);
+}
+
+uint32_t OwPsProcessGetId(void *Proc) {
+    OW_PROCESS_OBJECT* p = (OW_PROCESS_OBJECT*)Proc;
+    return p ? p->ProcessId : 0;
+}
+
+uint64_t OwPsProcessGetEntryPoint(void *Proc) {
+    OW_PROCESS_OBJECT* p = (OW_PROCESS_OBJECT*)Proc;
+    return p ? p->EntryPoint : 0;
+}
+
+bool OwPsEnsureProcessFrameRun(uint32_t ProcessId) {
+    OW_PROCESS_OBJECT* p = OwPsGetProcessById(ProcessId);
+    if (!p) return false;
+    if (p->FrameRun.Pages != 0) return true;
+    return OwMemReserveFrameRun(&p->FrameRun, OW_FRAME_RUN_PAGES) != 0;
+}
+
+uint64_t OwPsGetProcessPageRoot(uint32_t ProcessId) {
+    OW_PROCESS_OBJECT *p = OwPsGetProcessById(ProcessId);
+    if (p && p->Pml4Phys != 0) return p->Pml4Phys;
+    return ow_mmu_current_ttbr0();
+}
+#endif
 
 /* ---- Static tables ---------------------------------------------------- */
 static OW_PROCESS_OBJECT s_Procs[OW_PS_MAX_PROCESSES];
@@ -34,6 +77,7 @@ static OW_THREAD_OBJECT*  s_ReadyTail;
 static uint32_t           s_TickCount;
 static uint32_t           s_NextTid = 1;   /* TID 0 = system thread */
 static uint32_t           s_NextPid  = OW_PS_PID_INIT; /* PID 0 = kernel, PID 1 = owinit */
+static volatile uint32_t  s_SchedulerStarted = 0;
 
 /* ---- Ready queue (intrusive singly-linked via NextReady) -------------- */
 static void ready_enqueue(OW_THREAD_OBJECT* Thr) {
@@ -58,6 +102,25 @@ static OW_THREAD_OBJECT* ready_dequeue(void) {
 
 /* ---- ISR-frame -> context copy ---------------------------------------- */
 static void OwPsFrameToContext(void* Frame, OW_THREAD_CONTEXT* Ctx) {
+#if defined(__aarch64__)
+    /* AArch64 preempted-thread capture: keep the real trap frame on the
+     * thread's kernel stack and record a "frame-resume" descriptor.
+     * Cs==1 is the AArch64 frame-resume marker (x86 uses real CS selectors). */
+    {
+        uint64_t sp_el0 = 0;
+        __asm__ volatile("mrs %0, sp_el0" : "=r"(sp_el0));
+        Ctx->ResumeRsp = (uint64_t)(uintptr_t)Frame;
+        Ctx->Rip       = (uint64_t)(uintptr_t)ow_aarch64_eret_restore;
+        Ctx->Cs        = 1u; /* AArch64 frame-resume */
+        Ctx->Rflags    = ((const ow_aarch64_frame_t *)Frame)->spsr_el1;
+        /* Store SP_EL0 for EL0 resume; frame->sp is kernel SP_EL1 at trap. */
+        Ctx->RspSlot   = sp_el0;
+        Ctx->SsSlot    = 0;
+        Ctx->Vector    = 0;
+        Ctx->ErrorCode = 0;
+    }
+    return;
+#else
     const ow_hal_frame_t* f = (const ow_hal_frame_t*)Frame;
     Ctx->Gpr[0]  = f->Rax;
     Ctx->Gpr[1]  = f->Rcx;
@@ -95,6 +158,7 @@ static void OwPsFrameToContext(void* Frame, OW_THREAD_CONTEXT* Ctx) {
         Ctx->SsSlot    = 0x10u;
     }
     Ctx->RspSlot = 0;
+#endif
 }
 
 /* ---- Internal: cold-thread context init --------------------------------
@@ -106,6 +170,16 @@ static void OwPsInitColdContext(OW_THREAD_OBJECT* Thr) {
 
     ow_memset(C, 0, sizeof(*C));
 
+#if defined(__aarch64__)
+    /* AArch64 voluntary-resume context (Cs==0).  switch_aarch64.S restores
+     * SP=ResumeRsp, x19..x30 from Gpr[0..11], DAIF from Rflags, br Rip. */
+    C->ResumeRsp = (stack_top - 16u) & ~(uint64_t)0xFu; /* 16-byte aligned */
+    C->Rip = (uint64_t)(uintptr_t)ow_ps_cold_thread_entry;
+    C->Cs  = 0;          /* voluntary (callee-saved) resume */
+    C->Rflags = 0;       /* DAIF=0 => IRQs enabled on resume */
+    /* Gpr[0] = x19 = thread object pointer (cold entry passes to trampoline). */
+    C->Gpr[0] = (uint64_t)(uintptr_t)Thr;
+#else
     /* ResumeRsp: top of kernel stack minus 8 for ABI alignment.
      * After iretq, RSP = ResumeRsp.  The cold entry does "call" which
      * pushes 8 bytes, so RSP needs to be 8-above a 16-byte boundary. */
@@ -120,10 +194,9 @@ static void OwPsInitColdContext(OW_THREAD_OBJECT* Thr) {
     /* Gpr[11] = R12 = thread object pointer (cold entry passes it as
      * first C argument via r12 -> rdi). */
     C->Gpr[11] = (uint64_t)(uintptr_t)Thr;
+#endif
 }
 
-/* ====================================================================== */
-/* OwPsInitialize - clear tables, build idle process/thread 0             */
 /* ====================================================================== */
 OW_STATUS OwPsInitialize(void) {
     ow_memset(s_Procs,   0, sizeof(s_Procs));
@@ -198,6 +271,13 @@ void OwPsCaptureBootContext(void) {
 /* ====================================================================== */
 void OwPsStartScheduler(void) {
 #ifndef OW_HOST_HAL
+    if (s_SchedulerStarted) return;
+    s_SchedulerStarted = 1;
+#if defined(__aarch64__)
+    /* AArch64: timer (CNTP, GIC PPI 30) is already armed and IRQs unmasked by
+     * the AArch64 boot entry (ow_arch64_full_main).  The per-ISA IRQ handler
+     * delivers the saved trap frame to OwPsSchedulerTick. */
+#else
     /* Remap the 8259 PIC so IRQ0-7 -> vectors 0x20-0x27 and IRQ8-15 ->
      * 0x28-0x2F (nothing in the kernel did this yet; without it IRQ0 would
      * collide with CPU exception vectors). Standard ICW1..ICW4 sequence. */
@@ -223,9 +303,14 @@ void OwPsStartScheduler(void) {
     /* Enable interrupts - the PIT will start firing immediately. */
     ow_sti();
 #endif
+#endif
 
     OwDiagLogFinished("PS Scheduler", OW_C_PS_SCHEDULER_RUNNING);
+#if defined(__aarch64__)
+    ow_kprintf("[PS] scheduler started (AArch64 timer tick)\r\n");
+#else
     ow_kprintf("[PS] scheduler started (100 Hz)\r\n");
+#endif
 }
 
 /* ====================================================================== */
@@ -493,10 +578,29 @@ OW_THREAD_OBJECT* OwPsCreateUserThreadFrame(OW_PROCESS_OBJECT* Proc,
 
     if (!Proc) return (void*)0;
 
-    /* Refuse a CPL3 entry point or user stack outside the one user window.
-     * This is the last point before a thread exists carrying a user RIP and
-     * RSP, and it is the one a bad literal in a launcher would corrupt: a
-     * kernel address here would start Ring 3 executing kernel text. */
+    /* Refuse a CPL3/EL0 entry point or user stack outside the user window. */
+#if defined(__aarch64__)
+    /* AArch64: TTBR0 per-process isolation is not implemented yet (identity
+     * mapped).  Enforce a basic low-VA user window and reject null/kernel-high
+     * addresses.  Full TTBR0 split comes with per-process tables. */
+    {
+        const uint64_t user_lo = 0x0000000010000000ULL; /* above NULL/low MMIO */
+        const uint64_t user_hi = 0x0001000000000000ULL; /* 48-bit TTBR0 range */
+        if (EntryAddress < user_lo || EntryAddress >= user_hi ||
+            ResumeRsp    < user_lo || ResumeRsp    >  user_hi) {
+            ow_kprintf("[PS] user thread entry/stack outside AArch64 user window "
+                       "(entry %llX, rsp %llX)\r\n",
+                       (unsigned long long)EntryAddress,
+                       (unsigned long long)ResumeRsp);
+            return (void*)0;
+        }
+        if (ReturnAddress != 0u && (ReturnAddress < user_lo || ReturnAddress >= user_hi)) {
+            ow_kprintf("[PS] user return address outside AArch64 user window (%llX)\r\n",
+                       (unsigned long long)ReturnAddress);
+            return (void*)0;
+        }
+    }
+#else
     if (!OwMemInUserWindow(EntryAddress) ||
         !OwMemInUserWindow(ResumeRsp)) {
         ow_kprintf("[PS] user thread entry/stack outside user window "
@@ -512,6 +616,7 @@ OW_THREAD_OBJECT* OwPsCreateUserThreadFrame(OW_PROCESS_OBJECT* Proc,
                    (unsigned long long)ReturnAddress);
         return (void*)0;
     }
+#endif
 
     for (i = 0; i < OW_PS_MAX_THREADS; i++) {
         if (s_Threads[i].Tid == 0 && s_Threads[i].State == OW_THR_DORMANT) {
@@ -540,14 +645,34 @@ OW_THREAD_OBJECT* OwPsCreateUserThreadFrame(OW_PROCESS_OBJECT* Proc,
     T->StackBase = (uint64_t)(uintptr_t)&s_StackPool[i][0];
     T->StackSize = OW_PS_KERNEL_STACK;
 
-    /* No cold trampoline: the very first resume iretq's straight into the
-     * user program.  Context is pre-stamped for CPL3. */
+    /* No cold trampoline: first resume enters user mode directly. */
     ow_memset(&T->Context, 0, sizeof(T->Context));
+#if defined(__aarch64__)
+    {
+        /* Build an AArch64 EL0 trap frame on the thread's kernel stack.
+         * Frame-resume (Cs==1) restores this frame via ow_aarch64_eret_restore.
+         * SP_EL0 is restored from RspSlot by the AArch64 resume path. */
+        uint64_t stack_top = (T->StackBase + T->StackSize) & ~(uint64_t)0xFu;
+        ow_aarch64_frame_t *f = (ow_aarch64_frame_t *)(uintptr_t)(stack_top - sizeof(ow_aarch64_frame_t));
+        ow_memset(f, 0, sizeof(*f));
+        f->elr_el1  = EntryAddress;
+        f->spsr_el1 = 0ull; /* EL0t, DAIF unmasked */
+        f->sp       = stack_top;
+        f->x[30]    = ReturnAddress;
+        T->Context.ResumeRsp = (uint64_t)(uintptr_t)f;
+        T->Context.Rip       = (uint64_t)(uintptr_t)ow_aarch64_eret_restore;
+        T->Context.Cs        = 1u; /* AArch64 frame-resume */
+        T->Context.Rflags    = 0ull;
+        T->Context.RspSlot   = ResumeRsp; /* SP_EL0 (user stack top) */
+        T->Context.SsSlot    = 0u;
+    }
+#else
     T->Context.ResumeRsp = ResumeRsp;   /* where the 5-word iretq frame goes */
     T->Context.Rip       = EntryAddress;
     T->Context.Cs        = 0x1Bu;       /* user code  (DPL3, RPL3) */
     T->Context.SsSlot    = 0x23u;       /* user data  (DPL3, RPL3) */
     T->Context.Rflags    = 0x202u;      /* IF on: PIT tick can preempt CPL3 */
+#endif
 
     if (Proc->ThreadCount == 0) {
         Proc->PrimaryThreadId = T->Tid;
@@ -700,9 +825,15 @@ static OW_STATUS ps_declare_vad(OW_PROCESS_OBJECT* Proc, uint64_t Start,
  * real user address space. */
 void OwPsStampEntryArgs(OW_THREAD_CONTEXT* Context, int argc, uint64_t argv_va) {
     if (!Context) return;
+#if defined(__aarch64__)
+    /* AArch64 frame resume restores x0/x1 from frame slots (see switch/eret). */
+    Context->Gpr[0] = (uint64_t)(uint32_t)argc; /* x0 = argc */
+    Context->Gpr[1] = argv_va;                   /* x1 = argv */
+#else
     Context->Gpr[1] = (uint64_t)(uint32_t)argc; /* RCX = argc     */
     Context->Gpr[2] = argv_va;                  /* RDX = &argv[0] */
     Context->Gpr[5] = 0u;                       /* R8  = envp     */
+#endif
 }
 
 OW_STATUS OwPsLaunchUserImage(OW_PROCESS_OBJECT* Proc) {
@@ -782,11 +913,22 @@ OW_STATUS OwPsLaunchUserImageEx(OW_PROCESS_OBJECT* Proc, int argc,
         if (ow_status_error(OwMemRunCharge(&Proc->FrameRun, &frame))) {
             return OW_ERR_INSUFFICIENT;
         }
+#if defined(__aarch64__)
+        {
+            extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                               int user, int executable, int writable);
+            if (ow_mmu_map_page_in_root(Proc->Pml4Phys, page, frame, 1, 0, 1) != 0) {
+                (void)OwMemRunRelease(&Proc->FrameRun, frame);
+                return OW_ERR_INSUFFICIENT;
+            }
+        }
+#else
         if (ow_status_error(OwMemMapPage(Proc->Pml4Phys, page, frame,
                                          OW_PAGE_USER_RW_NX))) {
             (void)OwMemRunRelease(&Proc->FrameRun, frame);
             return OW_ERR_INSUFFICIENT;
         }
+#endif
         /* Mark the page backed so a later demand fault here is refused rather
          * than double-charged. */
         v = OwMemFindVad(Proc->VadRoot, page);
@@ -855,6 +997,16 @@ OW_STATUS OwPsLaunchUserImageEx(OW_PROCESS_OBJECT* Proc, int argc,
      * OwPsStampEntryArgs owns the exact Microsoft x64 slot mapping and explains
      * why a MinGW-built .owx needs it rather than the x86-64 SysV registers. */
     OwPsStampEntryArgs(&T->Context, launch_argc, argv_va);
+#if defined(__aarch64__)
+    /* AArch64 frame-resume restores x0/x1 from the trap frame, not Context.Gpr. */
+    if (T->Context.Cs == 1u && T->Context.ResumeRsp != 0u) {
+        ow_aarch64_frame_t *f = (ow_aarch64_frame_t *)(uintptr_t)T->Context.ResumeRsp;
+        f->x[0] = (uint64_t)(uint32_t)launch_argc;
+        f->x[1] = argv_va;
+        f->x[30] = Proc->EntryReturn; /* LR = exit trampoline */
+        f->elr_el1 = Proc->EntryPoint;
+    }
+#endif
 
     ow_kprintf("[PS] %s: image entered at CPL3, rsp 0x%llX, exit 0x%llX\r\n",
                Proc->Header.Name,
@@ -926,6 +1078,9 @@ void OwPsExitThread(uint64_t ExitStatus) {
         next->State = OW_THR_RUNNING;
         next->Quantum = OW_PS_DEFAULT_QUANTUM;
         OwPsPrepResume(next);
+#if defined(__aarch64__)
+        ow_ps_aarch64_switch_as(next->ProcessId);
+#endif
         ow_ps_resume_thread(&next->Context);
         /* Never returns. */
     }
@@ -1035,6 +1190,9 @@ void OwPsSchedulerTick(void* Frame) {
     OW_THREAD_OBJECT* next;
 
     s_TickCount++;
+#if defined(__aarch64__)
+    if (!s_SchedulerStarted) return;
+#endif
 
     /* Fire due dispatcher timers and wake waiters. */
     OwPsTickTimers();
@@ -1058,6 +1216,9 @@ void OwPsSchedulerTick(void* Frame) {
             next->State = OW_THR_RUNNING;
             next->Quantum = OW_PS_DEFAULT_QUANTUM;
             OwPsPrepResume(next);
+#if defined(__aarch64__)
+            ow_ps_aarch64_switch_as(next->ProcessId);
+#endif
             ow_ps_resume_thread(&next->Context);
             /* Never returns. */
         }
@@ -1080,6 +1241,9 @@ void OwPsSchedulerTick(void* Frame) {
             next->State = OW_THR_RUNNING;
             next->Quantum = OW_PS_DEFAULT_QUANTUM;
             OwPsPrepResume(next);
+#if defined(__aarch64__)
+            ow_ps_aarch64_switch_as(next->ProcessId);
+#endif
             ow_ps_resume_thread(&next->Context);
             /* Never returns. */
         }
@@ -1134,6 +1298,9 @@ void OwPsScheduleNext(void) {
         next->State = OW_THR_RUNNING;
         next->Quantum = OW_PS_DEFAULT_QUANTUM;
         OwPsPrepResume(next);
+#if defined(__aarch64__)
+        ow_ps_aarch64_switch_as(next->ProcessId);
+#endif
         ow_ps_resume_thread(&next->Context);
         /* Never returns. */
     }

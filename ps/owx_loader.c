@@ -55,7 +55,14 @@ bool OwOwxValidateHeader(const owx_header_t* H, uint32_t ImageSize) {
 
     if (H->header_size != OWX_HEADER_SIZE) return false;
     if (H->section_count > OWX_MAX_SECTIONS) return false;
-    if (H->target_arch != OWX_TARGET_ARCH_X64) return false;
+#if defined(__aarch64__)
+    if (H->target_arch != OWX_TARGET_ARCH_AARCH64 &&
+        H->target_arch != OWX_TARGET_ARCH_CROSS_ISA) return false;
+#else
+    if (H->target_arch != OWX_TARGET_ARCH_X64 &&
+        H->target_arch != OWX_TARGET_ARCH_X86_64 &&
+        H->target_arch != OWX_TARGET_ARCH_CROSS_ISA) return false;
+#endif
     if (H->image_size > ImageSize || H->image_size == 0) return false;
     if (H->section_table_offset == 0) return false;
     return true;
@@ -413,12 +420,23 @@ static OW_STATUS owx_cis_gate(const OW_PROCESS_OBJECT* Proc,
 }
 
 #ifndef OW_HOST_HAL
+#if defined(__aarch64__)
+/* AArch64 exit trampoline: x8=syscall id, x0=status, svc #0.
+ * mov x8,#0x0E; mov x0,#0; svc #0; b . */
+static const uint8_t s_ExitTrampoline[] = {
+    0xC8, 0x01, 0x80, 0xD2, /* mov x8, #0xE */
+    0x00, 0x00, 0x80, 0xD2, /* mov x0, #0 */
+    0x01, 0x00, 0x00, 0xD4, /* svc #0 */
+    0x00, 0x00, 0x00, 0x14  /* b . */
+};
+#else
 static const uint8_t s_ExitTrampoline[] = {
     0xB8, 0x0E, 0x00, 0x00, 0x00,
     0x48, 0xC7, 0xC1, 0x00, 0x00, 0x00, 0x00,
     0xCD, 0x80,
     0xEB, 0xFE
 };
+#endif
 
 /* Charge one page from the process's private run, seed it, and map it into the
  * process's own root.  `exec_ok` selects the NX policy: code is executable,
@@ -447,11 +465,24 @@ static OW_STATUS owx_map_page(OW_PROCESS_OBJECT* Proc, uint64_t Va,
      * influences must not become a jump target. */
     prot = ExecOk ? OW_PAGE_USER_RW : OW_PAGE_USER_RW_NX;
 
+#if defined(__aarch64__)
+    {
+        extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                           int user, int executable, int writable);
+        int mr = ow_mmu_map_page_in_root(Proc->Pml4Phys, Va, frame, 1, ExecOk ? 1 : 0, 1);
+        if (mr != 0) {
+            (void)OwMemRunRelease(&Proc->FrameRun, frame);
+            ow_kprintf("[OWX] map failed for %llX\r\n", (unsigned long long)Va);
+            return OW_ERR_INVALID_PARAM;
+        }
+    }
+#else
     if (ow_status_error(OwMemMapPage(Proc->Pml4Phys, Va, frame, prot))) {
         (void)OwMemRunRelease(&Proc->FrameRun, frame);
         ow_kprintf("[OWX] map failed for %llX\r\n", (unsigned long long)Va);
         return OW_ERR_INVALID_PARAM;
     }
+#endif
     return OW_SUCCESS;
 }
 
@@ -572,6 +603,21 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
      * load up front if the result cannot fit.  Rejecting BEFORE any frame is
      * charged means a too-large image costs nothing and leaves no half-built
      * address space behind. */
+#if defined(__aarch64__)
+    /* AArch64: keep image-linked VA (no x86 window relocation). */
+    load_base = first_vaddr;
+    bias = 0;
+    {
+        uint64_t span = last_vaddr - first_vaddr;
+        uint64_t end  = load_base + span;
+        if (end < load_base) return OW_ERR_CORRUPT;
+        if (load_base < 0x0000000010000000ULL || end > 0x0001000000000000ULL) {
+            ow_kprintf("[OWX] AArch64 image span outside user window\r\n");
+            return OW_ERR_INSUFFICIENT;
+        }
+        image_end_va = end;
+    }
+#else
     load_base = OW_USER_IMAGE_BASE;
     bias = (int64_t)load_base - (int64_t)first_vaddr;
     if ((first_vaddr + (uint64_t)bias) != load_base) {
@@ -591,6 +637,7 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
         }
         image_end_va = end;
     }
+#endif
 #ifdef OW_HOST_HAL
     /* The host harness owns no page tables and no frame arena, so a load there
      * is a parse: header, section table, file bounds and window fit are all
@@ -677,6 +724,35 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
     }
     if (mapped == 0) return OW_ERR_CORRUPT;
 
+#if defined(__aarch64__)
+    /* AArch64: provide exit trampoline so a `ret` from init exits cleanly. */
+    {
+        uint64_t stub_va = (image_end_va + (OW_PAGE_SIZE - 1u)) &
+                           ~(uint64_t)(OW_PAGE_SIZE - 1u);
+        if (stub_va + OW_PAGE_SIZE > 0x0001000000000000ULL) {
+            ow_kprintf("[OWX] no room for exit trampoline\r\n");
+            return OW_ERR_INSUFFICIENT;
+        }
+        if (ow_status_error(owx_map_page(Proc, stub_va, s_ExitTrampoline,
+                                         sizeof(s_ExitTrampoline), 0u,
+                                         true))) {
+            return OW_ERR_INSUFFICIENT;
+        }
+        if (ow_status_error(owx_publish_vad(Proc, stub_va,
+                                            stub_va + OW_PAGE_SIZE - 1u,
+                                            OW_PAGE_USER_RW))) {
+            return OW_ERR_NOT_FOUND;
+        }
+        Proc->EntryReturn = stub_va;
+    }
+    Proc->EntryPoint = hdr->entry_point + (uint64_t)bias;
+    if (Proc->EntryPoint < 0x0000000010000000ULL ||
+        Proc->EntryPoint >= 0x0001000000000000ULL) {
+        ow_kprintf("[OWX] AArch64 entry 0x%llX outside user window\r\n",
+                   (unsigned long long)Proc->EntryPoint);
+        return OW_ERR_INVALID_PARAM;
+    }
+#else
     /* Exit trampoline: one private executable page placed immediately above the
      * image, recorded as the process's C-ABI return address. */
     {
@@ -707,6 +783,7 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
                    (unsigned long long)Proc->EntryPoint);
         return OW_ERR_INVALID_PARAM;
     }
+#endif
 
     OwDiagLogFinished("OWX Image Load", OW_C_OWINIT_IMAGE_LOADED);
     ow_kprintf("[PS] %s image loaded: %u section(s), %u page(s) charged, "
