@@ -33,7 +33,14 @@
 #define OWX_SECTION_RESOURCE 0x09u
 #define OWX_SECTION_SENTINEL 0x0Au
 
-#define OWX_TARGET_ARCH_X64 3u
+#define OWX_TARGET_ARCH_X86     0x01u
+#define OWX_TARGET_ARCH_X64     0x03u /* legacy on-disk value used by x86 packer */
+#define OWX_TARGET_ARCH_X86_64  0x02u /* owx_format.h value */
+#define OWX_TARGET_ARCH_X86_64_LEGACY OWX_TARGET_ARCH_X64
+#define OWX_TARGET_ARCH_ARM     0x03u /* note: legacy x64 used same numeric slot; disambiguated by build target */
+#define OWX_TARGET_ARCH_AARCH64 0x04u
+#define OWX_TARGET_ARCH_ARM64   OWX_TARGET_ARCH_AARCH64
+#define OWX_TARGET_ARCH_CROSS_ISA 0xFFu
 
 typedef struct __attribute__((packed)) {
   uint32_t type;

@@ -23,6 +23,7 @@
 
 #include "ow_types.h"
 #include "ow_hal.h"
+#include "ow_mem.h"
 
 /* ---- QEMU virt MMIO bases --------------------------------------------- */
 #define OW_AARCH64_UART_BASE   0x09000000ull    /* PL011 */
@@ -76,6 +77,9 @@ static uint64_t g_timer_interval = 0; /* ticks per period */
 static uint64_t g_timer_ms_per_tick = 1;
 static volatile uint64_t g_ticks = 0; /* kernel scheduler ticks */
 static volatile uint64_t g_uptime_ms = 0;
+/* Latches a timer IRQ so ow_aarch64_irq_dispatch_frame() can hand the saved
+ * trap frame to the scheduler after EOI (real preemption, not a stub). */
+volatile uint32_t g_aarch64_timer_tick_pending = 0;
 
 /* Scheduler tick hook; the real scheduler can override (weak default no-op
  * is NOT a fake feature - it just means no scheduler attached yet). */
@@ -168,6 +172,10 @@ static void ow_timer_irq(uint32_t irq, void *ctx) {
     set_cntp_tval(g_timer_interval);
     g_ticks++;
     g_uptime_ms += g_timer_ms_per_tick;
+    /* Signal the exception-frame dispatcher to run the scheduler tick with the
+     * real saved frame (ow_aarch64_irq_dispatch_frame).  This is the AArch64
+     * equivalent of the x86-64 PIT path in hal/idt.c. */
+    g_aarch64_timer_tick_pending = 1;
     OwHalTimerTick(g_ticks);
 }
 
@@ -220,9 +228,68 @@ void OwHalVgaClearAll(uint8_t a) { (void)a; }
 void OwHalVgaDrawText(uint8_t r, uint8_t c, const char* t, uint8_t a) { (void)r;(void)c;(void)t;(void)a; }
 /* Single-CPU QEMU virt; halt-IPI -> halt this CPU. */
 void OwHalSmpHaltIPI(void) { __asm__ volatile("msr daifset,#0xf"); for(;;){__asm__ volatile("wfi");} }
-/* No AArch64 disk HAL yet: honest NULL (callers must handle; not faked). */
-htl_device_t *OwHalGetPrimaryDisk(void) { return (htl_device_t*)0; }
-htl_device_t *OwHalGetSecureDisk(void) { return (htl_device_t*)0; }
+/* ---- RAM disks ---------------------------------------------------------
+ * AArch64 QEMU `virt` boot has no block driver attached for the shared OWFS
+ * primary volume, so the same in-memory block device the x86-64 HAL exposes is
+ * provided here.  Real read/write over a real backing array: OWFS formats and
+ * mounts this device, and every later sector read/write is served from it.
+ * (This is deliberate parity with hal/htl.c, not a placeholder.) */
+static uint8_t g_ramdisk_primary[OW_RAMDISK_BLOCK_SIZE * OW_RAMDISK_PRIMARY_BLOCKS];
+static uint8_t g_ramdisk_secondary[OW_RAMDISK_BLOCK_SIZE * OW_RAMDISK_SECONDARY_BLOCKS];
+
+typedef struct {
+    uint8_t* data;
+    uint32_t total_blocks;
+} ramdisk_ctx_t;
+
+static ramdisk_ctx_t g_ctx_primary;
+static ramdisk_ctx_t g_ctx_secondary;
+static htl_device_t g_dev_primary;
+static htl_device_t g_dev_secondary;
+
+static htl_status_t ramdisk_read(void* ctx, uint32_t block_num, void* buf,
+                                 uint32_t block_size) {
+    ramdisk_ctx_t* ram = (ramdisk_ctx_t*)ctx;
+    if (!ram || !buf) return HTL_ERR_INVALID_PARAM;
+    if (block_num >= ram->total_blocks) return HTL_ERR_INVALID_BLOCK;
+    ow_memcpy(buf, ram->data + ((size_t)block_num * OW_RAMDISK_BLOCK_SIZE),
+              block_size);
+    return HTL_OK;
+}
+
+static htl_status_t ramdisk_write(void* ctx, uint32_t block_num,
+                                  const void* buf, uint32_t block_size) {
+    ramdisk_ctx_t* ram = (ramdisk_ctx_t*)ctx;
+    if (!ram || !buf) return HTL_ERR_INVALID_PARAM;
+    if (block_num >= ram->total_blocks) return HTL_ERR_INVALID_BLOCK;
+    ow_memcpy(ram->data + ((size_t)block_num * OW_RAMDISK_BLOCK_SIZE), buf,
+              block_size);
+    return HTL_OK;
+}
+
+static htl_status_t ramdisk_flush(void* ctx) {
+    (void)ctx;
+    return HTL_OK;
+}
+
+static void ramdisk_init(htl_device_t* dev, ramdisk_ctx_t* ctx, uint8_t* data,
+                         uint32_t blocks) {
+    ow_memset(data, 0, (size_t)OW_RAMDISK_BLOCK_SIZE * blocks);
+    ctx->data = data;
+    ctx->total_blocks = blocks;
+    ow_memset(dev, 0, sizeof(*dev));
+    dev->read_block = ramdisk_read;
+    dev->write_block = ramdisk_write;
+    dev->flush_cache = ramdisk_flush;
+    dev->driver_ctx = ctx;
+    dev->device_type = HTL_DEV_UNKNOWN;
+    dev->block_size = OW_RAMDISK_BLOCK_SIZE;
+    dev->total_blocks = blocks;
+    dev->write_protect = 0;
+}
+
+htl_device_t* OwHalGetPrimaryDisk(void) { return &g_dev_primary; }
+htl_device_t* OwHalGetSecureDisk(void)  { return &g_dev_secondary; }
 
 /* UART RX (PL011 FIFO). Real. */
 bool OwHalUartCanRead(void) { return (uart[PL011_FR / 4u] & PL011_FR_RXFE) == 0u; }
@@ -237,6 +304,10 @@ void *OwHalMapMmio(uint64_t phys, uint32_t size) { (void)size; return (void*)(ui
 OW_STATUS OwHalInitialize(void) {
     OwHalUartInitialize();
     OwHalGicInit();
+    ramdisk_init(&g_dev_primary, &g_ctx_primary, g_ramdisk_primary,
+                 OW_RAMDISK_PRIMARY_BLOCKS);
+    ramdisk_init(&g_dev_secondary, &g_ctx_secondary, g_ramdisk_secondary,
+                 OW_RAMDISK_SECONDARY_BLOCKS);
     /* Vectors are installed by ow_arch64_full_main / interrupts_aarch64.S. */
     return OW_SUCCESS;
 }

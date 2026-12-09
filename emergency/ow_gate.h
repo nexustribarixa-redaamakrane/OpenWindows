@@ -30,26 +30,24 @@
 
 /* The one gateway call.
  *
- * `int $0x80` rather than SYSENTER/SYSCALL on purpose: the kernel installs vector
- * 0x80 with a DPL of 3, so it is the only gate a CPL3 thread can actually
- * reach, and it is the gate the other twelve .owx images already use.
+ * x86-64: `int $0x80` (vector 0x80, DPL3). id=RAX, p1=RCX, p2=RDX, p3=R8, ret=RAX.
+ * AArch64: `svc #0`. id=x8, p1=x0, p2=x1, p3=x2, ret=x0.
  *
- * P3 is bound to R8 by an explicit local register variable, because the ABI fixes
- * it there and no general-purpose operand constraint names R8.  This is not
- * pedantry: with a plain `"r"` constraint GCC is free to allocate P3 to RAX or
- * RCX, which silently destroys an argument the handler is about to read, and it
- * does exactly that whenever the allocator has a spare register -- the bug
- * appears only in builds that happened to have register pressure, which is the
- * worst possible failure mode for it.  A general constraint cannot express "R8
- * and not another one"; a fixed register variable can.
- *
- * hal/interrupts.S pushes and pops R8 with the rest of the register bank, so R8
- * survives the trap and the same local can be reused across calls.  That is the
- * handler's business, not this stub's, and R8 is declared an input only: if a
- * future frame ever stopped preserving it, the conservative reading is to reload
- * it, which is what the compiler will do. */
+ * P3 is bound to an explicit register because the ABI fixes it there and a
+ * general "r" constraint may clobber another argument register. */
 static inline int64_t ow_gate_call(int64_t id, int64_t p1, int64_t p2,
                                    int64_t p3) {
+#if defined(__aarch64__)
+    register int64_t x8 __asm__("x8") = id;
+    register int64_t x0 __asm__("x0") = p1;
+    register int64_t x1 __asm__("x1") = p2;
+    register int64_t x2 __asm__("x2") = p3;
+    __asm__ __volatile__("svc #0"
+                         : "+r"(x0)
+                         : "r"(x8), "r"(x1), "r"(x2)
+                         : "memory");
+    return x0;
+#else
     register int64_t p3_r8 __asm__("r8") = p3;
     int64_t ret;
     __asm__ __volatile__ ("int $0x80"
@@ -57,6 +55,7 @@ static inline int64_t ow_gate_call(int64_t id, int64_t p1, int64_t p2,
                           : "a"(id), "c"(p1), "d"(p2), "r"(p3_r8)
                           : "memory", "cc");
     return ret;
+#endif
 }
 
 /* ---- Console output ------------------------------------------------------- */

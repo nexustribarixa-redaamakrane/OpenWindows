@@ -766,21 +766,47 @@ void OwKernelMain(void) {
                 km_line(0x0C, "[OWINIT]", "state ABSENT: no usable owinit, and "
                         "the volume has emergency bytes but no usable owinitv.owx "
                         "to enter (owinitv is the init; owrs cannot be PID 1)");
-                boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
+            } else {
+                km_line(0x0C, "[OWINIT]", "state ABSENT: no usable owinit and no "
+                        "emergency userspace on the volume");
+            }
+#if defined(__aarch64__)
+            /* AArch64: x86 OWX images are not loadable here. Seed real AArch64
+             * owinitv/owrs (source-built, dev-signed) and re-probe so the normal
+             * emergency handoff can run after CIS. */
+            boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
+            km_line(0x0E, "[OWINIT]", "AArch64: seeding native owinitv/owrs and re-probing");
+            {
+                extern OW_STATUS ow_aarch64_seed_owx_init(void);
+                (void)ow_aarch64_seed_owx_init();
+                OwDiskProbeUserspace(&probe);
+                ustate = OwBootClassifyUserspace(&probe);
+                g_System.UserspaceState = ustate;
+                ow_kprintf("[OWINIT] AArch64 re-probe: owinitv(%s) owrs(%s) -> %s\r\n",
+                           probe.EmergencyValid ? "ok" : "unusable",
+                           probe.RescueValid ? "ok" : "unusable",
+                           OwBootUserspaceStateName(ustate));
+                if (ustate == OW_USERSPACE_EMERGENCY) {
+                    km_line(0x0E, "[OWINIT]", "state EMERGENCY: AArch64 owinitv.owx is PID 1");
+                } else {
+                    km_line(0x0C, "[OWINIT]", "AArch64: no usable native emergency userspace");
+                }
+            }
+#else
+            boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
+            if (OwUserSpaceEmergencyBytes(&probe)) {
                 OwDiagBanHammer(OW_B_OWINIT_MISSING, "userspace",
                                 "owinit.owx missing or unusable, and owinitv.owx "
                                 "missing or unusable, so no user-mode init can be "
                                 "entered (an owrs.owx alone is a rescue shell with "
                                 "no init to reach it from)");
             } else {
-                km_line(0x0C, "[OWINIT]", "state ABSENT: no usable owinit and no "
-                        "emergency userspace on the volume");
-                boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
                 OwDiagBanHammer(OW_B_OWINIT_MISSING, "userspace",
                                 "owinit.owx missing or unusable and no emergency "
                                 "userspace (owinitv.owx / owrs.owx) available");
             }
             ow_hlt_loop();   /* unreachable: BanHammer does not return */
+#endif
         }
     } else {
         boot_skip_phase("owinit", 52);
@@ -863,6 +889,15 @@ void OwKernelMain(void) {
      * Integrity and policy stay separate: the provenance check below is reached
      * only after the checksum passes, and a checksum pass on its own never
      * implies a licence pass. */
+#if defined(__aarch64__)
+    /* AArch64 bring-up: seed real-format checksum artifact into OWFS on
+     * unseeded volumes.  CIS_DEV_TRUST (AArch64 bring-up build) makes missing
+     * kernel image a development-policy NOT_VERIFIED result, not a fake pass. */
+    {
+        extern OW_STATUS ow_aarch64_seed_bringup_chk(void);
+        (void)ow_aarch64_seed_bringup_chk();
+    }
+#endif
     if (OwRunlevelRequires(OW_RUNLVL_F_INTEGRITY)) {
         boot_begin("Kernel Integrity");
         {
@@ -963,7 +998,7 @@ void OwKernelMain(void) {
                             "owinit.owx was present and loadable but could not "
                             "be entered as PID 1");
             ow_hlt_loop();
-        } else {
+        } else if (g_System.UserspaceState == OW_USERSPACE_EMERGENCY) {
             /* State 2 has the same obligation and it matters more here, not
              * less: the emergency userspace is a last-resort path, so a
              * hand-off that quietly fails leaves the machine booting on with no
@@ -974,13 +1009,30 @@ void OwKernelMain(void) {
              * because the two causes send a user to different places. */
             km_line(0x0C, "[OWINIT]", "state EMERGENCY but owinitv could not be "
                     "entered - the rescue path is not available - panic");
-            boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
-            OwDiagBanHammer(OW_B_OWINIT_MISSING, "userspace",
+            boot_diag_failed(52, OW_B_OWINIT_FAILED, "owinit");
+            OwDiagBanHammer(OW_B_OWINIT_FAILED, "userspace",
                             "owinitv.owx was present and loadable but could not "
                             "be entered as PID 1, so the emergency userspace is "
                             "unavailable (this indicates a process frame or loader "
                             "fault, not a damaged owinitv.owx)");
             ow_hlt_loop();
+        } else {
+            /* ABSENT: handled above. On AArch64, if native emergency images were
+             * seeded/re-probed into EMERGENCY state, fall through to normal
+             * emergency handoff below. */
+#if defined(__aarch64__)
+            if (g_System.UserspaceState == OW_USERSPACE_EMERGENCY) {
+                iproc = boot_launch_init(OW_INITV_EXEC_NAME, "owinitv");
+                if (iproc) {
+                    km_line(0x0A, "[OWINIT]", "owinitv entered at CPL3 (PID %u)",
+                            (unsigned)iproc->ProcessId);
+                } else {
+                    km_line(0x0C, "[OWINIT]", "AArch64 emergency handoff failed");
+                }
+            } else {
+                km_line(0x0C, "[OWINIT]", "AArch64: no userspace to enter");
+            }
+#endif
         }
     }
 

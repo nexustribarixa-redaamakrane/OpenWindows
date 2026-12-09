@@ -33,6 +33,8 @@ static void ow_ps_aarch64_switch_as(uint32_t ProcessId) {
     p = OwPsGetProcessById(ProcessId);
     if (p && p->Pml4Phys != 0) {
         ttbr0 = p->Pml4Phys;
+    } else if (p) {
+        ow_kprintf("[PS] AArch64: process %u has no Pml4Phys, using boot TTBR0\r\n", (unsigned)ProcessId);
     }
     if (ttbr0 != 0) ow_mmu_switch_ttbr0(ttbr0);
 }
@@ -538,6 +540,9 @@ static void OwPsPrepResume(OW_THREAD_OBJECT* Thr) {
     if (P) {
         OwMemSetCurrentPml4(P->Pml4Phys ? P->Pml4Phys : OwMemGetCurrentPml4());
     }
+#if defined(__aarch64__)
+    ow_ps_aarch64_switch_as(Thr->ProcessId);
+#endif
 #endif
 }
 
@@ -580,25 +585,19 @@ OW_THREAD_OBJECT* OwPsCreateUserThreadFrame(OW_PROCESS_OBJECT* Proc,
 
     /* Refuse a CPL3/EL0 entry point or user stack outside the user window. */
 #if defined(__aarch64__)
-    /* AArch64: TTBR0 per-process isolation is not implemented yet (identity
-     * mapped).  Enforce a basic low-VA user window and reject null/kernel-high
-     * addresses.  Full TTBR0 split comes with per-process tables. */
-    {
-        const uint64_t user_lo = 0x0000000010000000ULL; /* above NULL/low MMIO */
-        const uint64_t user_hi = 0x0001000000000000ULL; /* 48-bit TTBR0 range */
-        if (EntryAddress < user_lo || EntryAddress >= user_hi ||
-            ResumeRsp    < user_lo || ResumeRsp    >  user_hi) {
-            ow_kprintf("[PS] user thread entry/stack outside AArch64 user window "
-                       "(entry %llX, rsp %llX)\r\n",
-                       (unsigned long long)EntryAddress,
-                       (unsigned long long)ResumeRsp);
-            return (void*)0;
-        }
-        if (ReturnAddress != 0u && (ReturnAddress < user_lo || ReturnAddress >= user_hi)) {
-            ow_kprintf("[PS] user return address outside AArch64 user window (%llX)\r\n",
-                       (unsigned long long)ReturnAddress);
-            return (void*)0;
-        }
+    /* AArch64 uses the same guarded user window contract as x86. */
+    if (!OwMemInUserWindow(EntryAddress) ||
+        !OwMemInUserWindow(ResumeRsp)) {
+        ow_kprintf("[PS] user thread entry/stack outside user window "
+                   "(entry %llX, rsp %llX)\r\n",
+                   (unsigned long long)EntryAddress,
+                   (unsigned long long)ResumeRsp);
+        return (void*)0;
+    }
+    if (ReturnAddress != 0u && !OwMemInUserWindow(ReturnAddress)) {
+        ow_kprintf("[PS] user return address outside user window (%llX)\r\n",
+                   (unsigned long long)ReturnAddress);
+        return (void*)0;
     }
 #else
     if (!OwMemInUserWindow(EntryAddress) ||
@@ -697,10 +696,11 @@ OW_THREAD_OBJECT* OwPsCreateUserThreadFrame(OW_PROCESS_OBJECT* Proc,
 
     /* The caller publishes this thread to the scheduler (see the comment at
      * its creation site). */
-    ow_kprintf("[PS] %s: USER thread %u created, ring3 entry 0x%llX stack 0x%llX\r\n",
+    ow_kprintf("[PS] %s: USER thread %u created, ring3 entry 0x%llX stack 0x%llX root 0x%llX\r\n",
                Proc->Header.Name, (unsigned)T->Tid,
                (unsigned long long)EntryAddress,
-               (unsigned long long)ResumeRsp);
+               (unsigned long long)ResumeRsp,
+               (unsigned long long)Proc->Pml4Phys);
     return T;
 #endif
 }
@@ -897,16 +897,23 @@ OW_STATUS OwPsLaunchUserImageEx(OW_PROCESS_OBJECT* Proc, int argc,
      * as the C calling convention requires (both SysV and MS x64 place the
      * return address at [RSP] on entry), which also keeps the whole landing
      * zone contiguous with the free stack below it. */
+#if defined(__aarch64__)
+    /* AArch64: keep SP 16-byte aligned; return uses LR/x30, not stack slot. */
+    resume_rsp = (Proc->UserStackTop - 16u) & ~(uint64_t)0xFu;
+#else
     resume_rsp = Proc->UserStackTop - 8u;
+#endif
 
-    /* Both stack pages are mapped EAGERLY here, unlike the rest of the user
-     * address space.  The reason is geometric: a 48-byte initial frame placed
-     * under the top page necessarily straddles downward, so the return slot at
-     * rsp + 40 lives in the LOWER page.  The kernel has to write it before the
-     * thread exists, and a kernel write to a demand-paged user address would
-     * itself fault.  Every frame still comes from this process's private run,
-     * so nothing is shared with anyone. */
-    for (i = 0; i < (uint32_t)OW_USER_STACK_PAGES; i++) {
+    /* Map the initial user stack pages eagerly (return-slot/argv frames need
+     * kernel writes before first user entry). The remainder is demand-paged on
+     * first access via VAD + OwPfTryResolve (AArch64 and x86). */
+    {
+        uint32_t eager = (uint32_t)OW_USER_STACK_PAGES;
+#if defined(__aarch64__)
+        /* Map initial stack pages eagerly; rest fault in via VAD demand paging. */
+        if (eager > 32u) eager = 32u;
+#endif
+    for (i = 0; i < eager; i++) {
         uint64_t page = Proc->UserStackTop - (uint64_t)i * OW_PAGE_SIZE;
         OW_VAD_NODE* v;
 
@@ -945,6 +952,7 @@ OW_STATUS OwPsLaunchUserImageEx(OW_PROCESS_OBJECT* Proc, int argc,
         if (page == (uint64_t)Proc->UserStackTop) {
             top_frame = frame;
         }
+    }
     }
 
     if (Proc->EntryReturn) {

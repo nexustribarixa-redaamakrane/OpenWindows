@@ -610,9 +610,12 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
     {
         uint64_t span = last_vaddr - first_vaddr;
         uint64_t end  = load_base + span;
-        if (end < load_base) return OW_ERR_CORRUPT;
-        if (load_base < 0x0000000010000000ULL || end > 0x0001000000000000ULL) {
-            ow_kprintf("[OWX] AArch64 image span outside user window\r\n");
+        uint64_t last_page;
+        if (end <= load_base) return OW_ERR_CORRUPT;
+        last_page = (end - 1u) & ~(uint64_t)(OW_PAGE_SIZE - 1u);
+        if (!OwMemIsUserWindow(load_base) || !OwMemIsUserWindow(last_page)) {
+            ow_kprintf("[OWX] AArch64 image span outside user window (0x%llX-0x%llX)\r\n",
+                       (unsigned long long)load_base, (unsigned long long)end);
             return OW_ERR_INSUFFICIENT;
         }
         image_end_va = end;
@@ -699,6 +702,7 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
                                                                : OW_PAGE_SIZE;
             uint64_t       copy     = in_page;
             const uint8_t* srcp;
+            uint64_t       map_va;
             uint64_t       prot;
 
             if (page_off + copy > OW_PAGE_SIZE) {
@@ -706,20 +710,97 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
             }
             srcp = (secs[idx].type == OWX_SECTION_BSS) ? (const uint8_t*)0
                                                         : OwxBuffer + src + off;
-
+            map_va = page_va & ~(uint64_t)(OW_PAGE_SIZE - 1u);
             prot = exec_ok ? OW_PAGE_USER_RW : OW_PAGE_USER_RW_NX;
-            if (ow_status_error(owx_map_page(Proc, page_va, srcp, copy,
-                                             page_off, exec_ok))) {
-                return OW_ERR_INSUFFICIENT;
+
+            {
+                OW_VAD_NODE *existing = OwMemFindVad(Proc->VadRoot, map_va);
+                if (existing && existing->FirstFrame != 0) {
+                    /* Shared 4K page (non-page-aligned sections). Merge bytes
+                     * into existing frame and upgrade to executable if needed. */
+                    uint8_t *dst = (uint8_t *)(uintptr_t)(existing->FirstFrame + (uintptr_t)page_off);
+                    if (srcp && copy) ow_memcpy(dst, srcp, (size_t)copy);
+                    if (exec_ok && (existing->Protection & OW_PAGE_NO_EXECUTE)) {
+#if defined(__aarch64__)
+                        extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                                           int user, int executable, int writable);
+                        (void)ow_mmu_map_page_in_root(Proc->Pml4Phys, map_va, existing->FirstFrame, 1, 1, 1);
+#else
+                        (void)OwMemMapPage(Proc->Pml4Phys, map_va, existing->FirstFrame, OW_PAGE_USER_RW);
+#endif
+                        existing->Protection = OW_PAGE_USER_RW;
+                    }
+                } else if (existing == (OW_VAD_NODE *)0) {
+                    if (ow_status_error(owx_map_page(Proc, map_va, srcp, copy,
+                                                     page_off, exec_ok))) {
+                        return OW_ERR_INSUFFICIENT;
+                    }
+                    if (ow_status_error(owx_publish_vad(
+                            Proc, map_va, map_va + OW_PAGE_SIZE - 1u, prot))) {
+                        OW_VAD_NODE *ex = OwMemFindVad(Proc->VadRoot, map_va);
+                        if (ex && ex->FirstFrame != 0) {
+                            uint8_t *dst = (uint8_t *)(uintptr_t)(ex->FirstFrame + (uintptr_t)page_off);
+                            if (srcp && copy) ow_memcpy(dst, srcp, (size_t)copy);
+                            if (exec_ok && (ex->Protection & OW_PAGE_NO_EXECUTE)) {
+#if defined(__aarch64__)
+                                extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                                                   int user, int executable, int writable);
+                                (void)ow_mmu_map_page_in_root(Proc->Pml4Phys, map_va, ex->FirstFrame, 1, 1, 1);
+#else
+                                (void)OwMemMapPage(Proc->Pml4Phys, map_va, ex->FirstFrame, OW_PAGE_USER_RW);
+#endif
+                                ex->Protection = OW_PAGE_USER_RW;
+                            }
+                        } else {
+                            return OW_ERR_NOT_FOUND;
+                        }
+                    } else {
+                        mapped++;
+                    }
+                } else {
+                    if (ow_status_error(owx_map_page(Proc, map_va, srcp, copy,
+                                                     page_off, exec_ok))) {
+                        return OW_ERR_INSUFFICIENT;
+                    }
+                    mapped++;
+                }
             }
-            /* One VAD per page keeps the descriptor's NX intent identical to
-             * the mapping actually installed -- which is what the audit
-             * compares, and what makes a mismatch detectable at all. */
-            if (ow_status_error(owx_publish_vad(
-                    Proc, page_va, page_va + OW_PAGE_SIZE - 1u, prot))) {
-                return OW_ERR_NOT_FOUND;
+
+            /* If this chunk crosses into next page, map/merge the tail. */
+            if (page_off + copy < in_page) {
+                uint64_t rem = in_page - copy;
+                uint64_t next_va = map_va + OW_PAGE_SIZE;
+                const uint8_t *next_src = (srcp == (const uint8_t *)0) ? srcp : (srcp + copy);
+                OW_VAD_NODE *ex2 = OwMemFindVad(Proc->VadRoot, next_va);
+                if (ex2 && ex2->FirstFrame != 0) {
+                    uint8_t *dst2 = (uint8_t *)(uintptr_t)ex2->FirstFrame;
+                    if (next_src && rem) ow_memcpy(dst2, next_src, (size_t)rem);
+                    if (exec_ok && (ex2->Protection & OW_PAGE_NO_EXECUTE)) {
+#if defined(__aarch64__)
+                        extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                                           int user, int executable, int writable);
+                        (void)ow_mmu_map_page_in_root(Proc->Pml4Phys, next_va, ex2->FirstFrame, 1, 1, 1);
+#else
+                        (void)OwMemMapPage(Proc->Pml4Phys, next_va, ex2->FirstFrame, OW_PAGE_USER_RW);
+#endif
+                        ex2->Protection = OW_PAGE_USER_RW;
+                    }
+                } else if (ex2 == (OW_VAD_NODE *)0) {
+                    if (ow_status_error(owx_map_page(Proc, next_va, next_src, rem, 0, exec_ok))) return OW_ERR_INSUFFICIENT;
+                    if (ow_status_error(owx_publish_vad(Proc, next_va, next_va + OW_PAGE_SIZE - 1u, prot))) {
+                        OW_VAD_NODE *ex3 = OwMemFindVad(Proc->VadRoot, next_va);
+                        if (ex3 && ex3->FirstFrame != 0) {
+                            uint8_t *dst3 = (uint8_t *)(uintptr_t)ex3->FirstFrame;
+                            if (next_src && rem) ow_memcpy(dst3, next_src, (size_t)rem);
+                        } else { return OW_ERR_NOT_FOUND; }
+                    } else {
+                        mapped++;
+                    }
+                } else {
+                    if (ow_status_error(owx_map_page(Proc, next_va, next_src, rem, 0, exec_ok))) return OW_ERR_INSUFFICIENT;
+                    mapped++;
+                }
             }
-            mapped++;
         }
     }
     if (mapped == 0) return OW_ERR_CORRUPT;

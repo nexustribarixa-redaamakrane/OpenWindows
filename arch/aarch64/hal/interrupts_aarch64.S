@@ -108,28 +108,38 @@ trap_common:
     bl      ow_aarch64_serror
     b       .Lrestore
 
+/* Restore+eret from frame pointed to by SP (normal trap return path). */
 .Lrestore:
-    ldr     x11, [sp, #F_ELR]
+    mov     x0, sp
+    /* fallthrough */
+    .globl  ow_aarch64_eret_restore
+    .type   ow_aarch64_eret_restore, %function
+ow_aarch64_eret_restore:
+    /* x0 = frame pointer.  Release frame slot by moving SP past it (correct for
+     * both normal trap return where x0==sp and scheduler resume where x0 is the
+     * saved frame on the target thread's kernel stack). */
+    add     sp, x0, #FRAME_SIZE
+    ldr     x11, [x0, #F_ELR]
     msr     elr_el1, x11
-    ldr     x12, [sp, #F_SPSR]
+    ldr     x12, [x0, #F_SPSR]
     msr     spsr_el1, x12
-    ldp     x0,  x1,  [sp, #F_X0 + 0]
-    ldp     x2,  x3,  [sp, #F_X0 + 16]
-    ldp     x4,  x5,  [sp, #F_X0 + 32]
-    ldp     x6,  x7,  [sp, #F_X0 + 48]
-    ldp     x8,  x9,  [sp, #F_X8]
-    ldp     x10, x11, [sp, #F_X0 + 80]
-    ldp     x12, x13, [sp, #F_X0 + 96]
-    ldp     x14, x15, [sp, #F_X0 + 112]
-    ldp     x16, x17, [sp, #F_X0 + 128]
-    ldp     x18, x19, [sp, #F_X0 + 144]
-    ldp     x20, x21, [sp, #F_X0 + 160]
-    ldp     x22, x23, [sp, #F_X0 + 176]
-    ldp     x24, x25, [sp, #F_X0 + 192]
-    ldp     x26, x27, [sp, #F_X0 + 208]
-    ldp     x28, x29, [sp, #F_X28]
-    ldr     x30,      [sp, #F_X30]
-    add     sp, sp, #FRAME_SIZE
+    ldp     x2,  x3,  [x0, #F_X0 + 16]
+    ldp     x4,  x5,  [x0, #F_X0 + 32]
+    ldp     x6,  x7,  [x0, #F_X0 + 48]
+    ldp     x8,  x9,  [x0, #F_X8]
+    ldp     x10, x11, [x0, #F_X0 + 80]
+    ldp     x12, x13, [x0, #F_X0 + 96]
+    ldp     x14, x15, [x0, #F_X0 + 112]
+    ldp     x16, x17, [x0, #F_X0 + 128]
+    ldp     x18, x19, [x0, #F_X0 + 144]
+    ldp     x20, x21, [x0, #F_X0 + 160]
+    ldp     x22, x23, [x0, #F_X0 + 176]
+    ldp     x24, x25, [x0, #F_X0 + 192]
+    ldp     x26, x27, [x0, #F_X0 + 208]
+    ldp     x28, x29, [x0, #F_X28]
+    ldr     x30,      [x0, #F_X30]
+    /* restore x0,x1 last */
+    ldp     x0,  x1,  [x0, #F_X0 + 0]
     eret
 
 /* ---- hal/idt.c compatibility symbols (reuse same entry) ---------------- */

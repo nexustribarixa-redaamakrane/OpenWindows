@@ -169,6 +169,102 @@ def section_owx_type(sec):
     return OWX_SECTION_RDATA
 
 
+# ---------------------------------------------------------------------------
+# ELF64 parsing (AArch64 / x86_64 / cross-ISA build inputs)
+# ---------------------------------------------------------------------------
+ELF_MAGIC = b'\x7fELF'
+PT_LOAD = 1
+PF_X = 1
+PF_W = 2
+PF_R = 4
+SHT_NULL = 0
+SHT_PROGBITS = 1
+SHT_NOBITS = 8
+SHF_WRITE = 0x1
+SHF_ALLOC = 0x2
+SHF_EXECINSTR = 0x4
+EM_X86_64 = 62
+EM_AARCH64 = 183
+
+
+def parse_elf64(data):
+    """Parse ELF64; return (image_base, entry_rva, [Section...], import_count, elf_machine)."""
+    if data[:4] != ELF_MAGIC:
+        return None
+    ei_class = data[4]
+    ei_data = data[5]
+    if ei_class != 2 or ei_data != 1:
+        return None  # ELF64 LE only
+    (e_type, e_machine, e_version, e_entry, e_phoff, e_shoff, e_flags,
+     e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx) = struct.unpack_from('<HHIQQQIHHHHHH', data, 16)
+
+    sections = []
+    names = {}
+    if e_shoff and e_shnum and e_shentsize >= 64 and e_shstrndx < e_shnum:
+        # read shstrtab
+        sh = e_shoff + e_shstrndx * e_shentsize
+        (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
+         sh_link, sh_info, sh_addralign, sh_entsize) = struct.unpack_from('<IIQQQQIIQQ', data, sh)
+        strtab = data[sh_offset:sh_offset + sh_size] if sh_type != SHT_NULL else b''
+        def sh_name_str(idx):
+            end = strtab.find(b'\x00', idx)
+            if end < 0: end = len(strtab)
+            return strtab[idx:end].decode('ascii', 'replace')
+        for i in range(e_shnum):
+            off = e_shoff + i * e_shentsize
+            (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
+             sh_link, sh_info, sh_addralign, sh_entsize) = struct.unpack_from('<IIQQQQIIQQ', data, off)
+            name = sh_name_str(sh_name)
+            if not (sh_flags & SHF_ALLOC):
+                continue
+            flags = 0
+            if sh_flags & SHF_EXECINSTR: flags |= IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
+            if sh_type == SHT_NOBITS: flags |= IMAGE_SCN_CNT_UNINIT
+            elif sh_flags & SHF_WRITE: flags |= IMAGE_SCN_CNT_INITIALIZED | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_READ
+            else: flags |= IMAGE_SCN_CNT_INITIALIZED | IMAGE_SCN_MEM_READ
+            raw_ptr = sh_offset if sh_type != SHT_NOBITS else 0
+            raw_size = sh_size if sh_type != SHT_NOBITS else 0
+            vsize = sh_size
+            sections.append(Section(name or f'.sec{i}', sh_addr, raw_ptr, raw_size, vsize, flags))
+
+    # fallback to PT_LOAD if no sections
+    if not sections and e_phoff and e_phnum:
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            (p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align) = struct.unpack_from('<IIQQQQQQ', data, off)
+            if p_type != PT_LOAD:
+                continue
+            flags = IMAGE_SCN_MEM_READ
+            if p_flags & PF_W: flags |= IMAGE_SCN_MEM_WRITE | IMAGE_SCN_CNT_INITIALIZED
+            if p_flags & PF_X: flags |= IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE
+            if not (p_flags & PF_X) and not (p_flags & PF_W): flags |= IMAGE_SCN_CNT_INITIALIZED
+            name = '.text' if (p_flags & PF_X) else ('.data' if (p_flags & PF_W) else '.rodata')
+            raw_size = p_filesz
+            vsize = p_memsz
+            is_bss = (p_memsz > p_filesz and not (p_flags & PF_X) and (p_flags & PF_W))
+            if is_bss:
+                # split into data + bss
+                if p_filesz > 0:
+                    sections.append(Section(name, p_vaddr, p_offset, p_filesz, p_filesz, flags))
+                sections.append(Section('.bss', p_vaddr + p_filesz, 0, 0, p_memsz - p_filesz, IMAGE_SCN_CNT_UNINIT | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE))
+                continue
+            sections.append(Section(name, p_vaddr, p_offset, raw_size, vsize, flags))
+
+    # image base: lowest load vaddr (page aligned down) for ET_EXEC; 0 for ET_DYN
+    load = [s for s in sections if s.vsize > 0]
+    if not load:
+        return None
+    base = min(s.vaddr for s in load)
+    base = base & ~0xFFF
+    entry_rva = e_entry - base if e_entry >= base else e_entry
+    # normalize section vaddrs to be relative to base
+    for s in sections:
+        if s.vaddr >= base:
+            s.vaddr = s.vaddr - base
+    import_count = 0
+    return base, entry_rva, sections, import_count, e_machine
+
+
 def protection_flags(sec):
     f = 0
     if sec.flags & IMAGE_SCN_MEM_READ:
@@ -180,8 +276,15 @@ def protection_flags(sec):
     return f
 
 
+# Arch IDs (on-disk). Keep x86_64=3 for legacy loader compatibility.
+OWX_ARCH_X86_64    = 0x03  # legacy x64 on-disk value
+OWX_ARCH_X86_64_V2 = 0x02  # owx_format.h value, also accepted
+OWX_ARCH_AARCH64   = 0x04
+OWX_ARCH_CROSS_ISA = 0xFF
+
+
 def build_header(base, entry_off, image_size, subsystem, flags, sec_count,
-                 import_count=0):
+                 import_count=0, target_arch=OWX_ARCH_X86_64):
     hdr = bytearray(OWX_HEADER_SIZE)
 
     def h8(off, v):
@@ -207,8 +310,8 @@ def build_header(base, entry_off, image_size, subsystem, flags, sec_count,
     h32(0x44, import_count)    # reported truthfully; OWX1 has no import table
     h32(0x48, 0)              # string_table_size
     h8(0x4C, subsystem)
-    h8(0x4D, 3)               # target_arch = x86-64
-    h8(0x4E, 0)               # target_subarch
+    h8(0x4D, target_arch & 0xFF)  # target_arch
+    h8(0x4E, 0)                   # target_subarch
     h8(0x4F, 12)              # alignment_log2 (4 KiB)
     h32(0x50, flags)
     h32(0x54, 0)              # tls_index
@@ -233,8 +336,8 @@ def build_header(base, entry_off, image_size, subsystem, flags, sec_count,
 def main():
     args = sys.argv[1:]
     if len(args) < 2:
-        print('usage: owx_pack.py <kernel.pe> <out.owx> '
-              '[--subsystem 0x01] [--flags 0x09] [--sign-dev]')
+        print('usage: owx_pack.py <kernel.pe|kernel.elf> <out.owx> '
+              '[--subsystem 0x01] [--flags 0x09] [--arch x86_64|aarch64|cross-isa] [--sign-dev]')
         sys.exit(2)
 
     in_path, out_path = args[0], args[1]
@@ -245,13 +348,19 @@ def main():
     cis_copyright = '(c) OpenWindows'
     cis_policy_class = None
     cis_source_digest = None
+    arch_override = None
 
     i = 2
     while i < len(args):
         if args[i] == '--subsystem' and i + 1 < len(args):
             subsystem = int(args[i + 1], 0)
+            i += 2; continue
         elif args[i] == '--flags' and i + 1 < len(args):
             flags = int(args[i + 1], 0)
+            i += 2; continue
+        elif args[i] == '--arch' and i + 1 < len(args):
+            arch_override = args[i + 1].lower()
+            i += 2; continue
         elif args[i] == '--sign-dev':
             # Append a CICB signed with the development image key from
             # tools/cis_block.py.  The seed is public and fixed; what makes this
@@ -262,12 +371,15 @@ def main():
             continue
         elif args[i] == '--cis-licence' and i + 1 < len(args):
             cis_licence = args[i + 1]
+            i += 2; continue
         elif args[i] == '--cis-copyright' and i + 1 < len(args):
             cis_copyright = args[i + 1]
+            i += 2; continue
         elif args[i] == '--policy-class' and i + 1 < len(args):
             cis_policy_class = args[i + 1]
             if cis_policy_class == 'CORE_KERNEL' and cis_licence == 'MIT':
                 cis_licence = 'GPL-3.0-or-later'
+            i += 2; continue
         elif args[i] == '--source-digest' and i + 1 < len(args):
             val = args[i + 1]
             if os.path.isfile(val):
@@ -275,19 +387,43 @@ def main():
                     cis_source_digest = sf.read().strip()
             else:
                 cis_source_digest = val
+            i += 2; continue
         elif args[i] == '--manifest' and i + 1 < len(args):
             with open(args[i + 1], 'rb') as mf:
                 cis_source_digest = hashlib.sha256(mf.read()).hexdigest()
-        i += 2
+            i += 2; continue
+        i += 1
 
     with open(in_path, 'rb') as f:
-        pe = f.read()
+        img = f.read()
 
-    info = parse_pe(pe)
+    info = parse_pe(img)
+    elf_machine = None
     if info is None:
-        print(f'error: {in_path} is not a PE32+ image')
-        sys.exit(1)
-    image_base, entry_rva, sections, import_count = info
+        einfo = parse_elf64(img)
+        if einfo is None:
+            print(f'error: {in_path} is not a PE32+ or ELF64 image')
+            sys.exit(1)
+        image_base, entry_rva, sections, import_count, elf_machine = einfo
+    else:
+        image_base, entry_rva, sections, import_count = info
+
+    # Determine target arch
+    target_arch = OWX_ARCH_X86_64
+    if elf_machine == EM_AARCH64:
+        target_arch = OWX_ARCH_AARCH64
+    elif elf_machine == EM_X86_64:
+        target_arch = OWX_ARCH_X86_64
+    if arch_override:
+        m = {
+            'x86_64': OWX_ARCH_X86_64, 'x64': OWX_ARCH_X86_64, 'amd64': OWX_ARCH_X86_64,
+            'aarch64': OWX_ARCH_AARCH64, 'arm64': OWX_ARCH_AARCH64,
+            'cross-isa': OWX_ARCH_CROSS_ISA, 'any': OWX_ARCH_CROSS_ISA,
+        }
+        if arch_override not in m:
+            print(f'error: unknown --arch {arch_override}')
+            sys.exit(1)
+        target_arch = m[arch_override]
 
     # An image that imports symbols cannot be represented in OWX1: the 256-byte
     # header has no import entry structure, the section table has no import
@@ -327,7 +463,7 @@ def main():
             owx_sections.append((section_owx_type(sec), protection_flags(sec),
                                  0, image_base + sec.vaddr, sec.vsize, 0))
         elif sec.raw_size > 0 and not discardable:
-            payload = pe[sec.raw_ptr:sec.raw_ptr + sec.raw_size]
+            payload = img[sec.raw_ptr:sec.raw_ptr + sec.raw_size]
             owx_sections.append((section_owx_type(sec), protection_flags(sec),
                                  0, image_base + sec.vaddr, len(payload), 0))
             content_parts.append(payload)
@@ -367,7 +503,7 @@ def main():
     blob[table_off:table_off + table_size] = bytes(table)
 
     header = build_header(image_base, entry_rva, image_size, subsystem, flags, n,
-                          import_count)
+                          import_count, target_arch=target_arch)
     blob[0:OWX_HEADER_SIZE] = header
 
     image_checksum = crc32c(bytes(blob[0x10:]))           # image_checksum field is 0 here
@@ -440,6 +576,8 @@ def main():
     print(f'  chk     : {chk_path} ({len(chk_text)} bytes)')
     print(f'  base    : 0x{image_base:X}  entry : 0x{image_base + entry_rva:X} '
           f'(rva 0x{entry_rva:X})')
+    arch_names = {0x02:'x86_64',0x04:'aarch64',0xFF:'cross-isa'}
+    print(f'  arch    : {arch_names.get(target_arch, hex(target_arch))} (0x{target_arch:X})')
     print(f'  subsys  : 0x{subsystem:X}  flags : 0x{flags:X}')
     print(f'  image   : {image_size} bytes (OWX image_size; the loader maps and '
           f'CIS authenticates exactly this much)')

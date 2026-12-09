@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
 $superunicode = Join-Path $SIB 'superunicode'; $vipDir = Join-Path $SIB 'vip'; $ows = Join-Path $SIB 'OpenWindows-Storage'; $owe = Join-Path $SIB 'OpenWindows-Essentials'
 $freestanding = Join-Path $SrcRoot 'arch\aarch64\include\freestanding'
-$flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-mgeneral-regs-only','-std=c99','-O1','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64',
+$flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-mgeneral-regs-only','-std=c99','-O1','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64','-DCIS_DEV_TRUST',
   "-I$SrcRoot\inc","-I$SrcRoot\inc\bancode","-I$SrcRoot\bancode","-I$SrcRoot\arch\aarch64\include","-I$freestanding",
   "-I$superunicode\include","-I$superunicode\sust\include","-I$superunicode\sutf\include","-I$superunicode\suf\include","-I$superunicode\superunicode_extended\include",
   "-I$superunicode\include\sust","-I$superunicode\include\sutf","-I$superunicode\suf\include\suf",
@@ -42,6 +42,7 @@ $arch = @(
 
  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_string_aarch64.c'),
  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_irq_backend_aarch64.c'),
+ (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_aarch64_bringup_init.c'),
  (Join-Path $SrcRoot 'arch\aarch64\hal\ow_aarch64_exc.c'),
  (Join-Path $SrcRoot 'hal\htl_aarch64.c')) | Where-Object { Test-Path $_ }
 

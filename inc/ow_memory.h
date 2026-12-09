@@ -193,8 +193,15 @@ bool         OwMemVerifyMirror(uint64_t Pml4A, uint64_t Pml4B, uint64_t Va);
  * process can possibly reach is auditable in one place, and it is disjoint
  * from the kernel image, the frame arena and the boot identity window that
  * every root mirrors. */
+#if defined(__aarch64__)
+/* AArch64 QEMU virt RAM starts at 0x40000000; keep the user window in RAM,
+ * above the kernel image (linked/loaded low in RAM) and identity-mapped. */
+#define OW_USER_WINDOW_BASE 0x44000000ULL
+#define OW_USER_WINDOW_END  0x44800000ULL   /* exclusive, 8 MiB */
+#else
 #define OW_USER_WINDOW_BASE 0x4000000ULL
 #define OW_USER_WINDOW_END  0x4200000ULL   /* exclusive */
+#endif
 #define OW_USER_WINDOW_SIZE (OW_USER_WINDOW_END - OW_USER_WINDOW_BASE)
 
 /* Canonical user-space layout, shared by every process that gets an image.
@@ -210,7 +217,12 @@ bool         OwMemVerifyMirror(uint64_t Pml4A, uint64_t Pml4B, uint64_t Va);
  *   0x4000000                                        0x41FE000  0x41FF000
  */
 #define OW_USER_IMAGE_BASE   OW_USER_WINDOW_BASE
+#if defined(__aarch64__)
+/* AArch64 emergency userspace (owinitv/owrs) uses deeper stacks than x86. */
+#define OW_USER_STACK_PAGES  512ULL
+#else
 #define OW_USER_STACK_PAGES  2ULL
+#endif
 #define OW_USER_STACK_TOP    (OW_USER_WINDOW_END - OW_PAGE_SIZE)
 #define OW_USER_STACK_LO     (OW_USER_STACK_TOP -                 \
                               (OW_USER_STACK_PAGES - 1ULL) * OW_PAGE_SIZE)
@@ -272,7 +284,11 @@ uint32_t     OwMemAuditUserWindow(uint64_t Pml4Phys, OW_VAD_NODE* VadRoot);
  * overcommit. */
 
 /* Default private run size, in 4 KiB frames. */
+#if defined(__aarch64__)
+#define OW_FRAME_RUN_PAGES 512u
+#else
 #define OW_FRAME_RUN_PAGES 64u
+#endif
 
 /* Global commit ceiling as a percentage of the physical arena, leaving
  * headroom for page-table pages and the boot image. */
@@ -316,3 +332,4 @@ uint32_t     OwMemCommitTotal(void);
 uint32_t     OwMemCommitLimit(void);
 
 #endif /* OW_MEMORY_H */
+

@@ -52,6 +52,11 @@ ow_ps_capture_frame:
     .globl ow_ps_resume_thread
     .type  ow_ps_resume_thread, %function
 ow_ps_resume_thread:
+    /* Cs==1 => preempted/full-frame resume: ResumeRsp points at an
+     * ow_aarch64_frame_t on the thread's kernel stack and Rip is
+     * ow_aarch64_eret_restore.  Cs==0 => voluntary callee-saved resume. */
+    ldr     x3, [x0, #0x98]          /* CTX_CS / mode flag */
+    cbnz    x3, .Lresume_frame
     /* restore DAIF (interrupt-safe). */
     ldr     x2, [x0, #CTX_RFLAGS]
     msr     daif, x2
@@ -66,6 +71,14 @@ ow_ps_resume_thread:
     /* return to saved Rip. */
     ldr     x1, [x0, #CTX_RIP]
     br      x1
+.Lresume_frame:
+    /* Restore SP_EL0 for EL0-returning threads (harmless for EL1 resumes). */
+    ldr     x3, [x0, #CTX_RSPSLOT]
+    msr     sp_el0, x3
+    ldr     x1, [x0, #CTX_RESUME_RSP]   /* frame ptr */
+    ldr     x2, [x0, #CTX_RIP]          /* ow_aarch64_eret_restore */
+    mov     x0, x1
+    br      x2
 
 /* ---- ow_ps_switch(old, new) -------------------------------------------- */
 .balign 16
@@ -95,10 +108,8 @@ ow_ps_switch:
     .type  ow_ps_cold_thread_entry, %function
 ow_ps_cold_thread_entry:
     mov     x0, x19             /* thread ptr */
-    bl      ow_ps_cold_thread_trampoline
-    /* not reached */
-    wfi
-    b       .
-
-    .weak   ow_ps_cold_thread_trampoline
+    bl      OwPsThreadBootstrap
+    /* OwPsThreadBootstrap must not return; belt-and-braces: */
+1:  wfi
+    b       1b
     .section .note.GNU-stack,"",%progbits

@@ -66,6 +66,7 @@
 #define OW_B_ALPC_TRIPLE_FAULT 0x0011A003U
 #define OW_B_VFS_CORRUPT 0x0011A004U
 #define OW_B_OWINIT_MISSING 0x0011A005U
+#define OW_B_OWINIT_FAILED  0x0011A006U
 
 OW_STATUS OwDiagInitialize(void);
 void OwDiagLogStarted(const char *Name);

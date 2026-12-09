@@ -49,6 +49,11 @@ static uint64_t __attribute__((aligned(4096))) g_l1[L1_ENTRIES];
 #define DESC_BLOCK      (1ull << 1)          /* 0=block at L1, but type=1 needed; use (1<<1)=block? see ARM */
 #define DESC_TYPE_BLOCK 0x1ull               /* L1 block: bits[1:0]=01 */
 #define DESC_TYPE_PAGE  0x3ull
+#define DESC_TABLE       0x3ull
+#define DESC_TYPE_TABLE  0x3ull
+#define DESC_ADDR_MASK   0x0000FFFFFFFFF000ull
+#define DESC_AP_RW_EL0   DESC_AP_RW_ALL
+#define DESC_AP_RO_EL0   DESC_AP_RO_ALL
 #define DESC_AF         (1ull << 10)
 #define DESC_SH_INNER   (3ull << 8)
 #define DESC_AP_RW_EL1  (0ull << 6)          /* AP[1:0]=00 */
@@ -178,3 +183,254 @@ uint64_t ow_mmu_root_get(void) {
 
 /* Is MMU on? */
 int ow_mmu_enabled(void) { return (int)(read_sctlr() & 1ull); }
+
+/* ---- minimal user-page mapping (AArch64, identity-mapped TTBR0) ---------
+ * Splits 1GiB/2MiB blocks as needed (allocates page tables via PMM).
+ * Does NOT weaken existing kernel mappings; only the target 4K leaf becomes
+ * EL0-accessible when requested.  Returns 0 on success.
+ */
+extern uint64_t OwMemAllocPageTable(void);
+
+static uint64_t *a64_alloc_pt(void) {
+    uint64_t *t = (uint64_t *)(uintptr_t)OwMemAllocPageTable();
+    return t; /* already zeroed by OwMemAllocPageTable */
+}
+
+
+
+int ow_mmu_map_4k(uint64_t va, int user, int executable, int writable);
+
+/* Root is the TTBR0 L1 table (39-bit VA, 4KB granule, walk starts at L1). */
+int ow_mmu_map_4k_in_root(uint64_t root_phys, uint64_t va, int user, int executable, int writable) {
+    uint64_t l1idx = (va >> 30) & 0x1FFull;
+    uint64_t l2idx = (va >> 21) & 0x1FFull;
+    uint64_t l3idx = (va >> 12) & 0x1FFull;
+    uint64_t *l1;
+    uint64_t *l2;
+    uint64_t *l3;
+    uint64_t e;
+
+    if (root_phys == 0) {
+        __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(root_phys));
+        root_phys &= ~(uint64_t)0xFFFULL;
+    }
+    l1 = (uint64_t *)(uintptr_t)root_phys;
+
+    e = l1[l1idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
+        /* split 1GiB block into L2 */
+        uint64_t base = l1idx * BLOCK_1GIB;
+        uint64_t i;
+        l2 = a64_alloc_pt();
+        if (!l2) return -2;
+        for (i = 0; i < L1_ENTRIES; ++i) {
+            uint64_t b = base + (i * 0x200000ull);
+            uint64_t attr = (l1idx == 0) ? DESC_ATTR(MAIR_IDX_DEVICE) : DESC_ATTR(MAIR_IDX_NORMAL_WB);
+            uint64_t pxn  = (l1idx == 0) ? (DESC_PXN | DESC_UXN) : DESC_UXN;
+            l2[i] = b | DESC_TYPE_BLOCK | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | attr | pxn;
+        }
+        l1[l1idx] = ((uint64_t)(uintptr_t)l2) | DESC_TYPE_TABLE;
+    } else if ((e & 0x3ull) == DESC_TYPE_TABLE) {
+        l2 = (uint64_t *)(uintptr_t)(e & DESC_ADDR_MASK);
+    } else {
+        return -3;
+    }
+
+    e = l2[l2idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
+        /* split 2MiB block into L3 */
+        uint64_t base = (l1idx * BLOCK_1GIB) + (l2idx * 0x200000ull);
+        uint64_t i;
+        l3 = a64_alloc_pt();
+        if (!l3) return -4;
+        for (i = 0; i < L1_ENTRIES; ++i) {
+            uint64_t b = base + (i * 0x1000ull);
+            uint64_t attrs = e & 0x0000000000000FFCull; /* lower attr bits */
+            uint64_t upper = e & 0xFFFF000000003000ull; /* upper attr bits */
+            l3[i] = b | DESC_TYPE_PAGE | DESC_AF | attrs | upper;
+        }
+        l2[l2idx] = ((uint64_t)(uintptr_t)l3) | DESC_TYPE_TABLE;
+    } else if ((e & 0x3ull) == DESC_TYPE_TABLE) {
+        l3 = (uint64_t *)(uintptr_t)(e & DESC_ADDR_MASK);
+    } else {
+        uint64_t base = (l1idx * BLOCK_1GIB) + (l2idx * 0x200000ull);
+        uint64_t i;
+        uint64_t attr = (l1idx == 0) ? DESC_ATTR(MAIR_IDX_DEVICE) : DESC_ATTR(MAIR_IDX_NORMAL_WB);
+        uint64_t pxn  = (l1idx == 0) ? (DESC_PXN | DESC_UXN) : DESC_UXN;
+        l3 = a64_alloc_pt();
+        if (!l3) return -4;
+        for (i = 0; i < L1_ENTRIES; ++i) {
+            uint64_t b = base + (i * 0x1000ull);
+            l3[i] = b | DESC_TYPE_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | attr | pxn;
+        }
+        l2[l2idx] = ((uint64_t)(uintptr_t)l3) | DESC_TYPE_TABLE;
+    }
+
+    {
+        uint64_t attr = DESC_AF | DESC_SH_INNER | DESC_ATTR(MAIR_IDX_NORMAL_WB);
+        uint64_t ap = user ? DESC_AP_RW_EL0 : DESC_AP_RW_EL1;
+        uint64_t xn = executable ? 0ull : (DESC_PXN | DESC_UXN);
+        if (!writable) ap = user ? DESC_AP_RO_EL0 : DESC_AP_RO_EL1;
+        l3[l3idx] = (va & DESC_ADDR_MASK) | DESC_TYPE_PAGE | attr | ap | xn;
+    }
+
+    __asm__ volatile ("dsb ishst" ::: "memory");
+    __asm__ volatile ("tlbi vaae1is, %0" : : "r"(va >> 12) : "memory");
+    dsb_ish();
+    isb();
+    return 0;
+}
+
+int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa, int user, int executable, int writable) {
+    uint64_t l1idx = (va >> 30) & 0x1FFull;
+    uint64_t l2idx = (va >> 21) & 0x1FFull;
+    uint64_t l3idx = (va >> 12) & 0x1FFull;
+    uint64_t *l1; uint64_t *l2; uint64_t *l3; uint64_t e;
+    if (root_phys == 0) { __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(root_phys)); root_phys &= ~(uint64_t)0xFFFULL; }
+    l1 = (uint64_t *)(uintptr_t)root_phys;
+    e = l1[l1idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
+        uint64_t base = l1idx * BLOCK_1GIB; uint64_t i;
+        l2 = a64_alloc_pt(); if (!l2) return -2;
+        for (i = 0; i < L1_ENTRIES; ++i) {
+            uint64_t b = base + (i * 0x200000ull);
+            uint64_t attr = (l1idx == 0) ? DESC_ATTR(MAIR_IDX_DEVICE) : DESC_ATTR(MAIR_IDX_NORMAL_WB);
+            uint64_t pxn  = (l1idx == 0) ? (DESC_PXN | DESC_UXN) : DESC_UXN;
+            l2[i] = b | DESC_TYPE_BLOCK | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | attr | pxn;
+        }
+        l1[l1idx] = ((uint64_t)(uintptr_t)l2) | DESC_TYPE_TABLE;
+    } else if ((e & 0x3ull) == DESC_TYPE_TABLE) {
+        l2 = (uint64_t *)(uintptr_t)(e & DESC_ADDR_MASK);
+    } else { return -3; }
+    e = l2[l2idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
+        uint64_t base = (l1idx * BLOCK_1GIB) + (l2idx * 0x200000ull); uint64_t i;
+        l3 = a64_alloc_pt(); if (!l3) return -4;
+        for (i = 0; i < L1_ENTRIES; ++i) {
+            uint64_t b = base + (i * 0x1000ull);
+            uint64_t attrs = e & 0x0000000000000FFCull;
+            uint64_t upper = e & 0xFFFF000000003000ull;
+            l3[i] = b | DESC_TYPE_PAGE | DESC_AF | attrs | upper;
+        }
+        l2[l2idx] = ((uint64_t)(uintptr_t)l3) | DESC_TYPE_TABLE;
+    } else if ((e & 0x3ull) == DESC_TYPE_TABLE) {
+        l3 = (uint64_t *)(uintptr_t)(e & DESC_ADDR_MASK);
+    } else {
+        uint64_t base = (l1idx * BLOCK_1GIB) + (l2idx * 0x200000ull); uint64_t i;
+        uint64_t attr = (l1idx == 0) ? DESC_ATTR(MAIR_IDX_DEVICE) : DESC_ATTR(MAIR_IDX_NORMAL_WB);
+        uint64_t pxn  = (l1idx == 0) ? (DESC_PXN | DESC_UXN) : DESC_UXN;
+        l3 = a64_alloc_pt(); if (!l3) return -4;
+        for (i = 0; i < L1_ENTRIES; ++i) {
+            uint64_t b = base + (i * 0x1000ull);
+            l3[i] = b | DESC_TYPE_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | attr | pxn;
+        }
+        l2[l2idx] = ((uint64_t)(uintptr_t)l3) | DESC_TYPE_TABLE;
+    }
+    {
+        uint64_t attr = DESC_AF | DESC_SH_INNER | DESC_ATTR(MAIR_IDX_NORMAL_WB);
+        uint64_t ap = user ? DESC_AP_RW_EL0 : DESC_AP_RW_EL1;
+        uint64_t xn = executable ? 0ull : (DESC_PXN | DESC_UXN);
+        if (!writable) ap = user ? DESC_AP_RO_EL0 : DESC_AP_RO_EL1;
+        l3[l3idx] = (pa & DESC_ADDR_MASK) | DESC_TYPE_PAGE | attr | ap | xn;
+    }
+    __asm__ volatile ("dsb ishst" ::: "memory");
+    __asm__ volatile ("tlbi vaae1is, %0" : : "r"(va >> 12) : "memory");
+    dsb_ish(); isb();
+    return 0;
+}
+
+int ow_mmu_map_4k(uint64_t va, int user, int executable, int writable) {
+    uint64_t root = 0;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(root));
+    return ow_mmu_map_4k_in_root(root & ~(uint64_t)0xFFFULL, va, user, executable, writable);
+}
+
+/* Clone current TTBR0 root table (L1 in the current 39-bit/T0SZ=25 setup).
+ * Gives a private root so 1GiB/2MiB splits for user mappings don't mutate the
+ * shared boot map. Lower-level block entries are copied by value (identity map)
+ * until split in the cloned root.
+ * Returns physical address of new root, or 0 on failure. */
+uint64_t ow_mmu_clone_kernel_l0(void) {
+    uint64_t new_phys;
+    uint64_t cur_ttbr0 = 0;
+    uint64_t *dst;
+    const uint64_t *src;
+    unsigned i;
+    new_phys = OwMemAllocPageTable();
+    if (new_phys == 0) return 0;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cur_ttbr0));
+    cur_ttbr0 &= ~(uint64_t)0xFFFULL;
+    src = (const uint64_t *)(uintptr_t)cur_ttbr0;
+    dst = (uint64_t *)(uintptr_t)new_phys;
+    for (i = 0; i < 512; i++) dst[i] = src[i];
+    __asm__ volatile("dsb ishst" ::: "memory");
+    return new_phys;
+}
+
+void ow_mmu_switch_ttbr0(uint64_t phys) {
+    if (phys == 0) return;
+    __asm__ volatile("msr ttbr0_el1, %0" :: "r"(phys) : "memory");
+    __asm__ volatile("isb" ::: "memory");
+    __asm__ volatile("dsb ishst" ::: "memory");
+    __asm__ volatile("tlbi vmalle1" ::: "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
+    __asm__ volatile("isb" ::: "memory");
+}
+
+uint64_t ow_mmu_current_ttbr0(void) {
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(v));
+    return v & ~(uint64_t)0xFFFULL;
+}
+/* Compatibility aliases (shared code may reference these names). */
+uint64_t ow_mmu_read_root(void) { return ow_mmu_root_get(); }
+void ow_mmu_write_root(uint64_t phys) { ow_mmu_switch_ttbr0(phys); }
+void ow_mmu_invalidate(uint64_t va) { ow_mmu_invalidate_page(va); }
+
+int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, int *out_user) {
+    uint64_t l1idx = (va >> 30) & 0x1FFull;
+    uint64_t l2idx = (va >> 21) & 0x1FFull;
+    uint64_t l3idx = (va >> 12) & 0x1FFull;
+    uint64_t *l1,*l2,*l3,e;
+    if (out_pa) *out_pa = 0;
+    if (out_user) *out_user = 0;
+    if (root_phys == 0) root_phys = ow_mmu_current_ttbr0();
+    l1=(uint64_t*)(uintptr_t)root_phys; e=l1[l1idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
+        uint64_t pa = (e & 0x0000FFFFC0000000ull) + (va & ((1ull<<30)-1));
+        if (out_pa) *out_pa = pa;
+        if (out_user) *out_user = ((e >> 6) & 3ull) == 1ull;
+        return 1;
+    }
+    if ((e & 0x3ull) != DESC_TYPE_TABLE) return 0;
+    l2=(uint64_t*)(uintptr_t)(e & DESC_ADDR_MASK); e=l2[l2idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
+        uint64_t pa = (e & 0x0000FFFFFFE00000ull) + (va & ((1ull<<21)-1));
+        if (out_pa) *out_pa = pa;
+        if (out_user) *out_user = ((e >> 6) & 3ull) == 1ull;
+        return 1;
+    }
+    if ((e & 0x3ull) != DESC_TYPE_TABLE) return 0;
+    l3=(uint64_t*)(uintptr_t)(e & DESC_ADDR_MASK); e=l3[l3idx];
+    if ((e & 0x3ull) != DESC_TYPE_PAGE) return 0;
+    if (out_pa) *out_pa = (e & DESC_ADDR_MASK) + (va & 0xFFFull);
+    if (out_user) *out_user = ((e >> 6) & 3ull) == 1ull;
+    return 1;
+}
+
+void ow_mmu_debug_dump_pte(uint64_t root_phys, uint64_t va) {
+    uint64_t l1idx = (va >> 30) & 0x1FFull;
+    uint64_t l2idx = (va >> 21) & 0x1FFull;
+    uint64_t l3idx = (va >> 12) & 0x1FFull;
+    uint64_t *l1,*l2,*l3; uint64_t e;
+    extern void ow_kprintf(const char *fmt, ...);
+    if (root_phys == 0) root_phys = ow_mmu_current_ttbr0();
+    l1=(uint64_t*)(uintptr_t)root_phys; e=l1[l1idx];
+    ow_kprintf("[MMUDBG] va=%llX root=%llX l1[%u]=%llX\r\n",(unsigned long long)va,(unsigned long long)root_phys,(unsigned)l1idx,(unsigned long long)e);
+    if ((e&3)!=DESC_TYPE_TABLE) return;
+    l2=(uint64_t*)(uintptr_t)(e&DESC_ADDR_MASK); e=l2[l2idx];
+    ow_kprintf("[MMUDBG] l2[%u]=%llX\r\n",(unsigned)l2idx,(unsigned long long)e);
+    if ((e&3)!=DESC_TYPE_TABLE) return;
+    l3=(uint64_t*)(uintptr_t)(e&DESC_ADDR_MASK); e=l3[l3idx];
+    ow_kprintf("[MMUDBG] l3[%u]=%llX\r\n",(unsigned)l3idx,(unsigned long long)e);
+}
