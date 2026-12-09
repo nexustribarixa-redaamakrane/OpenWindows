@@ -81,7 +81,8 @@ These fatal codes trigger immediate crash dumps to `openwinkrnl.chk` and full SM
 | `0x0011A002` | `B_TIER_EXTENSION_VIOLATION` | Uncompliant Tier 1 driver | Triggers `KeDropBanHammer`. A Tier 1 driver lacks the `.owc` driver image signature. |
 | `0x0011A003` | `B_ALPC_TRIPLE_FAULT` | Corruption of the system call router | Triggers `KeDropBanHammer`. The System Call Dispatcher has encountered an unhandled triple nested fault. |
 | `0x0011A004` | `B_VFS_CORRUPT` | Filesystem structure corruption | Triggers `KeDropBanHammer`. A mounted volume CRC32c verification failed. |
-| `0x0011A005` | `B_OWINIT_MISSING` | No usable user-mode init on the primary volume | Triggers `KeDropBanHammer`. The Phase 5c userspace survey resolved to state `ABSENT`: `owinit.owx` is missing or its OWX1 header is not loadable, **and** no emergency image (`owinitv.owx` / `owrs.owx`) is available. There is no user-mode init to enter and no rescue path, so the boot cannot be recovered. |
+| `0x0011A005` | `B_OWINIT_MISSING` | OWInitRAMFS cannot locate a usable initialization or recovery executable | Triggers `KeDropBanHammer`. The ordered search for the configured primary init, emergency init (`owinitv.owx`), and rescue shell (`owrs.owx`) found no usable executable. No initialization or recovery entry point is available. |
+| `0x0011A006` | `B_OWINIT_FAILED` | A selected initialization executable fails, crashes, or exits unexpectedly | Triggers `KeDropBanHammer`. An initialization executable was found and launched, but failed during initialization or terminated unexpectedly. This includes an unexpected exit of an executable serving as PID 1. A rescue shell running as a supervised child does not trigger this code merely by exiting. |
 
 ### Advisory Diagnostic Codes (W+)
 

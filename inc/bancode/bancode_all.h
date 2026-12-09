@@ -49,7 +49,7 @@ typedef enum {
 #define BANCODE_SOFTCODE_START 0x0011AE00U
 #define BANCODE_SOFTCODE_END 0x0011AEFFU
 
-#define BANCODE_TOTAL_ASSIGNED 1
+#define BANCODE_TOTAL_ASSIGNED 2
 
 /* Kernel Security Trap Range & Sentinel (31-bit Base SUCS) */
 #define BANCODE_KERNEL_TRAP_MIN 0x7FFFFFF0U

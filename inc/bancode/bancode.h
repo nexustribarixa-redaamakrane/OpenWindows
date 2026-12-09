@@ -10,6 +10,7 @@
 
 typedef enum bancode_bancode_e {
     BANCODE_OWINIT_MISSING = 0x0011A005U,
+    BANCODE_OWINIT_FAILED = 0x0011A006U,
 } bancode_bancode_e;
 
 #endif /* BANCODE_BANCODE_H */
