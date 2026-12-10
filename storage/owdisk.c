@@ -398,8 +398,9 @@ static bool g_seeded_chk;
 static bool g_seeded_bdmp;
 
 static bool owdisk_run_seed(bool (*hook)(void), bool* already) {
-    if (!hook || *already) return false;   /* absent, or attempted once already */
-    *already = true;
+    if (!hook) return false;
+    if (already && *already) return false;   /* attempted once already */
+    if (already) *already = true;
     return hook();
 }
 
@@ -499,7 +500,32 @@ static void owdisk_probe_image(const char* name, bool (*seed)(void),
                (unsigned)len, (unsigned long long)hdr->entry_point);
 }
 
+static void owdisk_probe_image_candidates(const char* const* names, uint32_t count,
+                                           bool (*seed)(void), bool* seeded,
+                                           bool* present, bool* valid,
+                                           OW_STATUS* status) {
+    uint32_t i;
+    for (i = 0; i < count; i++) {
+        bool p = false, v = false;
+        bool dummy_seeded = true; /* no re-seed for alternate paths */
+        OW_STATUS st = OW_ERR_NOT_FOUND;
+        owdisk_probe_image(names[i], (i == 0) ? seed : (bool (*)(void))0,
+                           (i == 0) ? seeded : &dummy_seeded,
+                           &p, &v, &st);
+        if (p) {
+            /* Keep first present image's status; prefer a valid one. */
+            if (!*present || (v && !*valid)) {
+                *present = p; *valid = v; *status = st;
+            }
+            if (v) return;
+        }
+    }
+}
+
 void OwDiskProbeUserspace(OW_USERSPACE_PROBE* out) {
+    static const char* k_primary[] = { "F:/OpenWindows/Init/owinit.owx", "/OpenWindows/Init/owinit.owx", OW_INIT_EXEC_NAME };
+    static const char* k_emerg[]   = { "F:/OpenWindows/Init/Emergency/owinitv.owx", "/OpenWindows/Init/Emergency/owinitv.owx", OW_INITV_EXEC_NAME };
+    static const char* k_rescue[]  = { "F:/OpenWindows/Init/Emergency/owrs.owx", "/OpenWindows/Init/Emergency/owrs.owx", OW_RESCUE_EXEC_NAME };
     if (!out) return;
     out->PrimaryPresent = false;   out->PrimaryValid = false;
     out->PrimaryStatus = OW_ERR_NOT_FOUND;
@@ -508,15 +534,15 @@ void OwDiskProbeUserspace(OW_USERSPACE_PROBE* out) {
     out->RescuePresent = false;    out->RescueValid = false;
     out->RescueStatus = OW_ERR_NOT_FOUND;
 
-    owdisk_probe_image(OW_INIT_EXEC_NAME,  OwDiskSeedTestOwinit,  &g_seeded_owinit,
-                       &out->PrimaryPresent, &out->PrimaryValid,
-                       &out->PrimaryStatus);
-    owdisk_probe_image(OW_INITV_EXEC_NAME, OwDiskSeedTestOwinitv, &g_seeded_owinitv,
-                       &out->EmergencyPresent, &out->EmergencyValid,
-                       &out->EmergencyStatus);
-    owdisk_probe_image(OW_RESCUE_EXEC_NAME, OwDiskSeedTestOwrs,   &g_seeded_owrs,
-                       &out->RescuePresent, &out->RescueValid,
-                       &out->RescueStatus);
+    owdisk_probe_image_candidates(k_primary, 3u, OwDiskSeedTestOwinit,  &g_seeded_owinit,
+                                  &out->PrimaryPresent, &out->PrimaryValid,
+                                  &out->PrimaryStatus);
+    owdisk_probe_image_candidates(k_emerg, 3u, OwDiskSeedTestOwinitv, &g_seeded_owinitv,
+                                  &out->EmergencyPresent, &out->EmergencyValid,
+                                  &out->EmergencyStatus);
+    owdisk_probe_image_candidates(k_rescue, 3u, OwDiskSeedTestOwrs,   &g_seeded_owrs,
+                                  &out->RescuePresent, &out->RescueValid,
+                                  &out->RescueStatus);
 
     /* The integrity fixture is seeded here rather than by one of the three image
      * hooks because it belongs to the volume, not to any one image.  Doing it
