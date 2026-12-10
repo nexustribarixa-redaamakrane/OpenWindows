@@ -721,6 +721,10 @@ void OwKernelMain(void) {
         OW_USERSPACE_PROBE probe;
         OW_USERSPACE_STATE  ustate;
 
+        {
+            extern OW_STATUS OwInitRamfsInitialize(void);
+            (void)OwInitRamfsInitialize();
+        }
         boot_begin("owinit");
         OwDiskProbeUserspace(&probe);
         ustate = OwBootClassifyUserspace(&probe);
