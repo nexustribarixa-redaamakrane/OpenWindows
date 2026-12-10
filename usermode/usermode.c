@@ -387,12 +387,23 @@ static OW_STATUS um_map_code_page(OW_PROCESS_OBJECT* P) {
   ow_memcpy((void*)(uintptr_t)(frame + OW_USER_HELLO_VFS_FAIL_OFF), s_vfs_fail,
             sizeof(s_vfs_fail));
 
+#if defined(__aarch64__)
+  {
+    extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                       int user, int executable, int writable);
+    if (ow_mmu_map_page_in_root(P->Pml4Phys, OW_USER_HELLO_CODE, frame, 1, 1, 1) != 0) {
+      (void)OwMemRunRelease(&P->FrameRun, frame);
+      return OW_ERR_INVALID_PARAM;
+    }
+  }
+#else
   st = OwMemMapPage(P->Pml4Phys, OW_USER_HELLO_CODE, frame,
                    OW_PAGE_USER_RW);
   if (ow_status_error(st)) {
     (void)OwMemRunRelease(&P->FrameRun, frame);
     return st;
   }
+#endif
 
   /* The one VAD in this process that is deliberately executable. */
   vad = OwMemCreateVad(OW_USER_HELLO_CODE,
