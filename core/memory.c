@@ -770,6 +770,16 @@ OW_STATUS OwMemTranslate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
 }
 
 bool OwMemVerifyUserPath(uint64_t pml4, uint64_t va) {
+#if defined(__aarch64__)
+  {
+    extern int ow_mmu_translate_in_root_flags(uint64_t root_phys, uint64_t va, uint64_t *out_pa,
+                                              int *out_user, int *out_writable, int *out_executable);
+    uint64_t pa = 0; int user = 0, w = 0, x = 0;
+    if (!pml4) return false;
+    if (!ow_mmu_translate_in_root_flags(pml4, va, &pa, &user, &w, &x)) return false;
+    return user != 0;
+  }
+#else
   uint64_t *t;
   uint32_t  i4, i3, i2, i1;
   uint32_t  lvl;
@@ -796,6 +806,7 @@ bool OwMemVerifyUserPath(uint64_t pml4, uint64_t va) {
     t = (uint64_t *)(uintptr_t)(e & OW_PAGE_ADDR_MASK);
   }
   return true;
+#endif
 }
 
 /* Guardrail 2/3 audit.  Deliberately a real check over real state rather than
