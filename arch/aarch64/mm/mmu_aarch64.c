@@ -387,6 +387,19 @@ uint64_t ow_mmu_read_root(void) { return ow_mmu_root_get(); }
 void ow_mmu_write_root(uint64_t phys) { ow_mmu_switch_ttbr0(phys); }
 void ow_mmu_invalidate(uint64_t va) { ow_mmu_invalidate_page(va); }
 
+static int a64_decode_leaf(uint64_t e, uint64_t va, uint64_t block_mask, uint64_t block_size,
+                            uint64_t *out_pa, int *out_user, int *out_writable, int *out_executable) {
+    uint64_t ap = (e >> 6) & 3ull;
+    int user = (ap == 1ull) ? 1 : 0; /* AP[2:1]=01 => EL0 RW */
+    int ro = (ap == 2ull || ap == 3ull);
+    int xn = (((e >> 54) & 1ull) != 0ull) || (((e >> 53) & 1ull) != 0ull);
+    if (out_pa) *out_pa = (e & block_mask) + (va & (block_size - 1ull));
+    if (out_user) *out_user = user;
+    if (out_writable) *out_writable = ro ? 0 : 1;
+    if (out_executable) *out_executable = xn ? 0 : 1;
+    return 1;
+}
+
 int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, int *out_user) {
     uint64_t l1idx = (va >> 30) & 0x1FFull;
     uint64_t l2idx = (va >> 21) & 0x1FFull;
@@ -397,25 +410,41 @@ int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, 
     if (root_phys == 0) root_phys = ow_mmu_current_ttbr0();
     l1=(uint64_t*)(uintptr_t)root_phys; e=l1[l1idx];
     if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
-        uint64_t pa = (e & 0x0000FFFFC0000000ull) + (va & ((1ull<<30)-1));
-        if (out_pa) *out_pa = pa;
-        if (out_user) *out_user = ((e >> 6) & 3ull) == 1ull;
-        return 1;
+        return a64_decode_leaf(e, va, 0x0000FFFFC0000000ull, 1ull<<30, out_pa, out_user, (int*)0, (int*)0);
     }
     if ((e & 0x3ull) != DESC_TYPE_TABLE) return 0;
     l2=(uint64_t*)(uintptr_t)(e & DESC_ADDR_MASK); e=l2[l2idx];
     if ((e & 0x3ull) == DESC_TYPE_BLOCK) {
-        uint64_t pa = (e & 0x0000FFFFFFE00000ull) + (va & ((1ull<<21)-1));
-        if (out_pa) *out_pa = pa;
-        if (out_user) *out_user = ((e >> 6) & 3ull) == 1ull;
-        return 1;
+        return a64_decode_leaf(e, va, 0x0000FFFFFFE00000ull, 1ull<<21, out_pa, out_user, (int*)0, (int*)0);
     }
     if ((e & 0x3ull) != DESC_TYPE_TABLE) return 0;
     l3=(uint64_t*)(uintptr_t)(e & DESC_ADDR_MASK); e=l3[l3idx];
     if ((e & 0x3ull) != DESC_TYPE_PAGE) return 0;
-    if (out_pa) *out_pa = (e & DESC_ADDR_MASK) + (va & 0xFFFull);
-    if (out_user) *out_user = ((e >> 6) & 3ull) == 1ull;
-    return 1;
+    return a64_decode_leaf(e, va, DESC_ADDR_MASK, 0x1000ull, out_pa, out_user, (int*)0, (int*)0);
+}
+
+int ow_mmu_translate_in_root_flags(uint64_t root_phys, uint64_t va, uint64_t *out_pa,
+                                   int *out_user, int *out_writable, int *out_executable) {
+    uint64_t l1idx = (va >> 30) & 0x1FFull;
+    uint64_t l2idx = (va >> 21) & 0x1FFull;
+    uint64_t l3idx = (va >> 12) & 0x1FFull;
+    uint64_t *l1,*l2,*l3,e;
+    if (out_pa) *out_pa = 0;
+    if (out_user) *out_user = 0;
+    if (out_writable) *out_writable = 0;
+    if (out_executable) *out_executable = 0;
+    if (root_phys == 0) root_phys = ow_mmu_current_ttbr0();
+    l1=(uint64_t*)(uintptr_t)root_phys; e=l1[l1idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK)
+        return a64_decode_leaf(e, va, 0x0000FFFFC0000000ull, 1ull<<30, out_pa, out_user, out_writable, out_executable);
+    if ((e & 0x3ull) != DESC_TYPE_TABLE) return 0;
+    l2=(uint64_t*)(uintptr_t)(e & DESC_ADDR_MASK); e=l2[l2idx];
+    if ((e & 0x3ull) == DESC_TYPE_BLOCK)
+        return a64_decode_leaf(e, va, 0x0000FFFFFFE00000ull, 1ull<<21, out_pa, out_user, out_writable, out_executable);
+    if ((e & 0x3ull) != DESC_TYPE_TABLE) return 0;
+    l3=(uint64_t*)(uintptr_t)(e & DESC_ADDR_MASK); e=l3[l3idx];
+    if ((e & 0x3ull) != DESC_TYPE_PAGE) return 0;
+    return a64_decode_leaf(e, va, DESC_ADDR_MASK, 0x1000ull, out_pa, out_user, out_writable, out_executable);
 }
 
 void ow_mmu_debug_dump_pte(uint64_t root_phys, uint64_t va) {

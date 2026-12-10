@@ -712,6 +712,26 @@ OW_STATUS OwMemSetUserAccessibleIn(uint64_t pml4, uint64_t va) {
 
 static OW_STATUS ow_mem_translate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
                                   uint64_t *out_flags) {
+#if defined(__aarch64__)
+  {
+    extern int ow_mmu_translate_in_root_flags(uint64_t root_phys, uint64_t va, uint64_t *out_pa,
+                                              int *out_user, int *out_writable, int *out_executable);
+    uint64_t pa = 0;
+    int user = 0, writable = 0, executable = 0;
+    if (!pml4) return OW_ERR_NULL_POINTER;
+    if (!ow_mmu_translate_in_root_flags(pml4, va, &pa, &user, &writable, &executable))
+      return OW_ERR_NOT_FOUND;
+    if (out_pa) *out_pa = pa;
+    if (out_flags) {
+      uint64_t f = OW_PAGE_PRESENT;
+      if (user) f |= OW_PAGE_USER;
+      if (writable) f |= OW_PAGE_WRITE;
+      if (!executable) f |= OW_PAGE_NO_EXECUTE;
+      *out_flags = f;
+    }
+    return OW_SUCCESS;
+  }
+#else
   uint64_t *t;
   uint32_t i4, i3, i2, i1;
   uint64_t e;
@@ -740,6 +760,8 @@ static OW_STATUS ow_mem_translate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
   if (out_pa) *out_pa = (e & OW_PAGE_ADDR_MASK) + (va & (OW_PAGE_SIZE - 1u));
   if (out_flags) *out_flags = e & OW_PTE_SOFTWARE_BITS;
   return OW_SUCCESS;
+}
+#endif
 }
 
 OW_STATUS OwMemTranslate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
