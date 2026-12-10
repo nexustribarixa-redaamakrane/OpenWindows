@@ -3,12 +3,14 @@
  * Minimal real implementation:
  * - does not create fake files;
  * - probes deterministic init locations through existing VFS/OWX validation;
- * - reports which image is usable for the boot handoff.
+ * - loads owinitramfs.owx if present (plain OWX; .owx.gz reported as unsupported).
  */
 #include "../inc/ow_types.h"
 #include "../inc/ow_owx.h"
 #include "../inc/ow_vfs.h"
 #include "../inc/ow_kprintf.h"
+#include "../inc/ow_ps.h"
+#include "../inc/ow_cis.h"
 
 typedef struct {
     const char *Path;
@@ -31,6 +33,20 @@ static const OW_INITRAMFS_CANDIDATE k_owinit_rescue[] = {
     { "/OpenWindows/Init/Emergency/owrs.owx" },
     { "owrs.owx" },
 };
+
+static const OW_INITRAMFS_CANDIDATE k_owinitramfs[] = {
+    { "F:/OpenWindows/Init/owinitramfs.owx" },
+    { "/OpenWindows/Init/owinitramfs.owx" },
+    { "owinitramfs.owx" },
+};
+
+static const OW_INITRAMFS_CANDIDATE k_owinitramfs_gz[] = {
+    { "F:/OpenWindows/Init/owinitramfs.owx.gz" },
+    { "/OpenWindows/Init/owinitramfs.owx.gz" },
+    { "owinitramfs.owx.gz" },
+};
+
+static uint8_t g_initramfs_image[128 * 1024];
 
 static bool owinitramfs_probe_owx(const char *Path, uint32_t *OutSize) {
     uint8_t hdr[OWX_HEADER_SIZE];
@@ -72,10 +88,44 @@ const char *OwInitRamfsFindRescue(uint32_t *OutSize) {
     return (const char *)0;
 }
 
+static void owinitramfs_try_run(void) {
+    uint32_t i;
+    for (i = 0; i < (uint32_t)(sizeof(k_owinitramfs_gz) / sizeof(k_owinitramfs_gz[0])); i++) {
+        uint8_t hdr[4];
+        uint32_t n = OwVfsReadFile(k_owinitramfs_gz[i].Path, hdr, sizeof(hdr));
+        if (n > 0) {
+            ow_kprintf("[INITRAMFS] found %s but gzip-compressed initramfs is not supported yet\r\n", k_owinitramfs_gz[i].Path);
+            break;
+        }
+    }
+    for (i = 0; i < (uint32_t)(sizeof(k_owinitramfs) / sizeof(k_owinitramfs[0])); i++) {
+        uint32_t n = OwVfsReadFile(k_owinitramfs[i].Path, g_initramfs_image, (uint32_t)sizeof(g_initramfs_image));
+        OW_PROCESS_OBJECT *proc;
+        if (n < OWX_HEADER_SIZE) continue;
+        if (!OwOwxValidateHeader((const owx_header_t*)g_initramfs_image, n)) {
+            ow_kprintf("[INITRAMFS] %s present but invalid OWX\r\n", k_owinitramfs[i].Path);
+            continue;
+        }
+        proc = OwPsCreateProcess("owinitramfs", 0);
+        if (!proc) { ow_kprintf("[INITRAMFS] failed to create process for %s\r\n", k_owinitramfs[i].Path); return; }
+        if (OwPsLoadImage(proc, g_initramfs_image, n, (uint32_t)OW_CIS_RECORD_BOOT) != OW_SUCCESS) {
+            ow_kprintf("[INITRAMFS] failed to load %s\r\n", k_owinitramfs[i].Path);
+            return;
+        }
+        if (OwPsLaunchUserImage(proc) != OW_SUCCESS) {
+            ow_kprintf("[INITRAMFS] failed to start %s\r\n", k_owinitramfs[i].Path);
+            return;
+        }
+        ow_kprintf("[INITRAMFS] started %s\r\n", k_owinitramfs[i].Path);
+        return;
+    }
+}
+
 int OwInitRamfsInitialize(void) {
     const char *p;
     uint32_t sz = 0;
 
+    owinitramfs_try_run();
     /* No fake filesystem objects are created here. Discovery only uses real VFS state. */
     p = OwInitRamfsFindPrimary(&sz);
     if (p) {
