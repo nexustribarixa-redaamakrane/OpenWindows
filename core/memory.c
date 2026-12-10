@@ -664,23 +664,11 @@ OW_STATUS OwMemMapPage(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags) 
    * RAM, and that is not something a comment can prevent. */
   if (user && !OwMemIsUserWindow(va)) return OW_ERR_INVALID_PARAM;
 
-#if defined(__aarch64__)
-  {
-    extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
-                                       int user, int executable, int writable);
-    int executable = (flags & OW_PAGE_NO_EXECUTE) ? 0 : 1;
-    int writable = (flags & OW_PAGE_WRITE) ? 1 : 0;
-    if (ow_mmu_map_page_in_root(pml4, va, pa, user ? 1 : 0, executable, writable) != 0)
-      return OW_ERR_INSUFFICIENT;
-    return OW_SUCCESS;
-  }
-#else
   pte = ow_mem_walk(pml4, va, true, user);
   if (!pte) return OW_ERR_INSUFFICIENT;
   *pte = (pa & OW_PAGE_ADDR_MASK) | ((uint64_t)flags | OW_PAGE_PRESENT);
   ow_mmu_invalidate(va);
   return OW_SUCCESS;
-#endif
 }
 
 OW_STATUS OwMemUnmapPage(uint64_t pml4, uint64_t va) {
@@ -724,23 +712,6 @@ OW_STATUS OwMemSetUserAccessibleIn(uint64_t pml4, uint64_t va) {
 
 static OW_STATUS ow_mem_translate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
                                   uint64_t *out_flags) {
-#if defined(__aarch64__)
-  {
-    extern int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, int *out_user);
-    uint64_t pa = 0;
-    int user = 0;
-    if (!pml4) return OW_ERR_NULL_POINTER;
-    if (!ow_mmu_translate_in_root(pml4, va, &pa, &user)) return OW_ERR_NOT_FOUND;
-    if (out_pa) *out_pa = pa;
-    if (out_flags) {
-      uint64_t f = OW_PAGE_PRESENT;
-      if (user) f |= OW_PAGE_USER;
-      f |= OW_PAGE_WRITE; /* AArch64 permission detail not exposed here; sufficient for demand-paging check */
-      *out_flags = f;
-    }
-    return OW_SUCCESS;
-  }
-#else
   uint64_t *t;
   uint32_t i4, i3, i2, i1;
   uint64_t e;
@@ -769,7 +740,6 @@ static OW_STATUS ow_mem_translate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
   if (out_pa) *out_pa = (e & OW_PAGE_ADDR_MASK) + (va & (OW_PAGE_SIZE - 1u));
   if (out_flags) *out_flags = e & OW_PTE_SOFTWARE_BITS;
   return OW_SUCCESS;
-#endif
 }
 
 OW_STATUS OwMemTranslate(uint64_t pml4, uint64_t va, uint64_t *out_pa,

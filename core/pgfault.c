@@ -217,6 +217,17 @@ OW_PF_KIND OwPfTryResolve(void* Frame, uint64_t FaultAddr, uint32_t Err) {
      * successfully.  Its error code is a U/S violation, and treating that as
      * "present" would make every demand fault look like a permissions error
      * and none of them would ever resolve. */
+#if defined(__aarch64__)
+    {
+        extern int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, int *out_user);
+        uint64_t pa = 0;
+        int user = 0;
+        if (ow_mmu_translate_in_root(Proc->Pml4Phys, PageBase, &pa, &user)) {
+            if (user) return OW_PF_PROTECTION;
+            /* Present only as a split placeholder: fall through. */
+        }
+    }
+#else
     if (OwMemTranslate(Proc->Pml4Phys, PageBase, NULL, &LeafFlags) ==
         OW_SUCCESS) {
         if (LeafFlags & OW_PAGE_USER) return OW_PF_PROTECTION;
@@ -224,6 +235,7 @@ OW_PF_KIND OwPfTryResolve(void* Frame, uint64_t FaultAddr, uint32_t Err) {
          * on whether this address is real, so fall through and install the
          * process's own frame over it. */
     }
+#endif
 
     /* Step 3: the VAD tree is the authority on "is this a valid virtual
      * address for this process".  Anything without a VAD -- unmapped heap, a
@@ -271,10 +283,23 @@ OW_PF_KIND OwPfTryResolve(void* Frame, uint64_t FaultAddr, uint32_t Err) {
      * ends with invlpg so the retry cannot hit a cached negative translation.
      * On failure the charge is given back: a charge without a mapping is
      * exactly the leak this accounting exists to prevent. */
+#if defined(__aarch64__)
+    {
+        extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                           int user, int executable, int writable);
+        int executable = (Prot & OW_PAGE_NO_EXECUTE) ? 0 : 1;
+        int writable = (Prot & OW_PAGE_WRITE) ? 1 : 0;
+        if (ow_mmu_map_page_in_root(Proc->Pml4Phys, PageBase, FramePa, 1, executable, writable) != 0) {
+            (void)OwMemRunRelease(&Proc->FrameRun, FramePa);
+            return OW_PF_STARVED;
+        }
+    }
+#else
     if (ow_status_error(OwMemMapPage(Proc->Pml4Phys, PageBase, FramePa, Prot))) {
         (void)OwMemRunRelease(&Proc->FrameRun, FramePa);
         return OW_PF_STARVED;
     }
+#endif
 
     Vad->CommitCharge++;
     if (Vad->FirstFrame == 0u) Vad->FirstFrame = FramePa;

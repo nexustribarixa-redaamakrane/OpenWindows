@@ -444,11 +444,13 @@ static const uint8_t s_ExitTrampoline[] = {
  * physical memory, so the charge / map / refund paths cannot drift apart. */
 static OW_STATUS owx_map_page(OW_PROCESS_OBJECT* Proc, uint64_t Va,
                               const uint8_t* Src, uint64_t Len,
-                              uint64_t Offset, bool ExecOk) {
+                              uint64_t Offset, bool ExecOk,
+                              uint64_t* OutFrame) {
     uint64_t frame = 0;
     uint8_t* dst;
     uint64_t prot;
 
+    if (OutFrame) *OutFrame = 0;
     if (ow_status_error(OwMemRunCharge(&Proc->FrameRun, &frame))) {
         ow_kprintf("[OWX] frame charge failed for %llX\r\n",
                    (unsigned long long)Va);
@@ -483,6 +485,7 @@ static OW_STATUS owx_map_page(OW_PROCESS_OBJECT* Proc, uint64_t Va,
         return OW_ERR_INVALID_PARAM;
     }
 #endif
+    if (OutFrame) *OutFrame = frame;
     return OW_SUCCESS;
 }
 
@@ -731,8 +734,9 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
                         existing->Protection = OW_PAGE_USER_RW;
                     }
                 } else if (existing == (OW_VAD_NODE *)0) {
+                    uint64_t map_frame = 0;
                     if (ow_status_error(owx_map_page(Proc, map_va, srcp, copy,
-                                                     page_off, exec_ok))) {
+                                                     page_off, exec_ok, &map_frame))) {
                         return OW_ERR_INSUFFICIENT;
                     }
                     if (ow_status_error(owx_publish_vad(
@@ -755,14 +759,45 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
                             return OW_ERR_NOT_FOUND;
                         }
                     } else {
+                        OW_VAD_NODE *nv = OwMemFindVad(Proc->VadRoot, map_va);
+                        if (nv) nv->FirstFrame = map_frame;
                         mapped++;
                     }
                 } else {
-                    if (ow_status_error(owx_map_page(Proc, map_va, srcp, copy,
-                                                     page_off, exec_ok))) {
-                        return OW_ERR_INSUFFICIENT;
+                    /* VAD exists but FirstFrame not recorded: merge into mapped page by translating. */
+                    uint64_t pa = 0;
+#if defined(__aarch64__)
+                    { extern int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, int *out_user);
+                      int _u=0; if (ow_mmu_translate_in_root(Proc->Pml4Phys, map_va, &pa, &_u)) {
+                        existing->FirstFrame = pa & ~(uint64_t)(OW_PAGE_SIZE - 1u);
+                      } }
+#else
+                    if (ow_status_success(OwMemTranslate(Proc->Pml4Phys, map_va, &pa, (uint64_t*)0))) {
+                        existing->FirstFrame = pa & ~(uint64_t)(OW_PAGE_SIZE - 1u);
                     }
-                    mapped++;
+#endif
+                    if (existing->FirstFrame != 0) {
+                        uint8_t *dst = (uint8_t *)(uintptr_t)(existing->FirstFrame + (uintptr_t)page_off);
+                        if (srcp && copy) ow_memcpy(dst, srcp, (size_t)copy);
+                        if (exec_ok && (existing->Protection & OW_PAGE_NO_EXECUTE)) {
+#if defined(__aarch64__)
+                            extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                                               int user, int executable, int writable);
+                            (void)ow_mmu_map_page_in_root(Proc->Pml4Phys, map_va, existing->FirstFrame, 1, 1, 1);
+#else
+                            (void)OwMemMapPage(Proc->Pml4Phys, map_va, existing->FirstFrame, OW_PAGE_USER_RW);
+#endif
+                            existing->Protection = OW_PAGE_USER_RW;
+                        }
+                    } else {
+                        uint64_t map_frame = 0;
+                        if (ow_status_error(owx_map_page(Proc, map_va, srcp, copy,
+                                                         page_off, exec_ok, &map_frame))) {
+                            return OW_ERR_INSUFFICIENT;
+                        }
+                        existing->FirstFrame = map_frame;
+                        mapped++;
+                    }
                 }
             }
 
@@ -786,7 +821,8 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
                         ex2->Protection = OW_PAGE_USER_RW;
                     }
                 } else if (ex2 == (OW_VAD_NODE *)0) {
-                    if (ow_status_error(owx_map_page(Proc, next_va, next_src, rem, 0, exec_ok))) return OW_ERR_INSUFFICIENT;
+                    uint64_t map_frame2 = 0;
+                    if (ow_status_error(owx_map_page(Proc, next_va, next_src, rem, 0, exec_ok, &map_frame2))) return OW_ERR_INSUFFICIENT;
                     if (ow_status_error(owx_publish_vad(Proc, next_va, next_va + OW_PAGE_SIZE - 1u, prot))) {
                         OW_VAD_NODE *ex3 = OwMemFindVad(Proc->VadRoot, next_va);
                         if (ex3 && ex3->FirstFrame != 0) {
@@ -794,11 +830,37 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
                             if (next_src && rem) ow_memcpy(dst3, next_src, (size_t)rem);
                         } else { return OW_ERR_NOT_FOUND; }
                     } else {
+                        OW_VAD_NODE *nv2 = OwMemFindVad(Proc->VadRoot, next_va);
+                        if (nv2) nv2->FirstFrame = map_frame2;
                         mapped++;
                     }
                 } else {
-                    if (ow_status_error(owx_map_page(Proc, next_va, next_src, rem, 0, exec_ok))) return OW_ERR_INSUFFICIENT;
-                    mapped++;
+                    uint64_t pa2 = 0;
+#if defined(__aarch64__)
+                    { extern int ow_mmu_translate_in_root(uint64_t root_phys, uint64_t va, uint64_t *out_pa, int *out_user);
+                      int _u2=0; if (ow_mmu_translate_in_root(Proc->Pml4Phys, next_va, &pa2, &_u2)) ex2->FirstFrame = pa2 & ~(uint64_t)(OW_PAGE_SIZE-1u); }
+#else
+                    if (ow_status_success(OwMemTranslate(Proc->Pml4Phys, next_va, &pa2, (uint64_t*)0))) ex2->FirstFrame = pa2 & ~(uint64_t)(OW_PAGE_SIZE-1u);
+#endif
+                    if (ex2->FirstFrame != 0) {
+                        uint8_t *dst2 = (uint8_t *)(uintptr_t)ex2->FirstFrame;
+                        if (next_src && rem) ow_memcpy(dst2, next_src, (size_t)rem);
+                        if (exec_ok && (ex2->Protection & OW_PAGE_NO_EXECUTE)) {
+#if defined(__aarch64__)
+                            extern int ow_mmu_map_page_in_root(uint64_t root_phys, uint64_t va, uint64_t pa,
+                                                               int user, int executable, int writable);
+                            (void)ow_mmu_map_page_in_root(Proc->Pml4Phys, next_va, ex2->FirstFrame, 1, 1, 1);
+#else
+                            (void)OwMemMapPage(Proc->Pml4Phys, next_va, ex2->FirstFrame, OW_PAGE_USER_RW);
+#endif
+                            ex2->Protection = OW_PAGE_USER_RW;
+                        }
+                    } else {
+                        uint64_t map_frame2 = 0;
+                        if (ow_status_error(owx_map_page(Proc, next_va, next_src, rem, 0, exec_ok, &map_frame2))) return OW_ERR_INSUFFICIENT;
+                        ex2->FirstFrame = map_frame2;
+                        mapped++;
+                    }
                 }
             }
         }
@@ -816,7 +878,7 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
         }
         if (ow_status_error(owx_map_page(Proc, stub_va, s_ExitTrampoline,
                                          sizeof(s_ExitTrampoline), 0u,
-                                         true))) {
+                                         true, (uint64_t*)0))) {
             return OW_ERR_INSUFFICIENT;
         }
         if (ow_status_error(owx_publish_vad(Proc, stub_va,
@@ -846,7 +908,7 @@ OW_STATUS OwPsLoadImage(OW_PROCESS_OBJECT* Proc,
         }
         if (ow_status_error(owx_map_page(Proc, stub_va, s_ExitTrampoline,
                                          sizeof(s_ExitTrampoline), 0u,
-                                         true))) {
+                                         true, (uint64_t*)0))) {
             return OW_ERR_INSUFFICIENT;
         }
         if (ow_status_error(owx_publish_vad(Proc, stub_va,
