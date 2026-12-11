@@ -11,6 +11,7 @@
 #include "../inc/ow_kprintf.h"
 #include "../inc/ow_ps.h"
 #include "../inc/ow_cis.h"
+#include "../storage/owdisk.h"
 
 typedef struct {
     const char *Path;
@@ -121,12 +122,29 @@ static void owinitramfs_try_run(void) {
     }
 }
 
+static void owinitramfs_ensure_dir(const char* name){
+    uint32_t ino=0;
+    OW_STATUS st = OwFsOwfsMkdir(name, &ino);
+    (void)st; /* exists/already-created is fine; no fake files created */
+}
+
+static void owinitramfs_build_base_layout(void){
+    /* Real base layout (directories only). Root-only mkdir API limits nesting. */
+    if(!OwDiskOwfsMounted()) return;
+    owinitramfs_ensure_dir("OpenWindows");
+    owinitramfs_ensure_dir("Init");
+    owinitramfs_ensure_dir("Emergency");
+    owinitramfs_ensure_dir("System");
+    owinitramfs_ensure_dir("Users");
+}
+
 int OwInitRamfsInitialize(void) {
     const char *p;
     uint32_t sz = 0;
 
+    owinitramfs_build_base_layout();
     owinitramfs_try_run();
-    /* No fake filesystem objects are created here. Discovery only uses real VFS state. */
+    /* Discovery uses real VFS state; base layout creates only real directories. */
     p = OwInitRamfsFindPrimary(&sz);
     if (p) {
         ow_kprintf("[INITRAMFS] primary init: %s (%u bytes hdr probe)\r\n", p, (unsigned)sz);
