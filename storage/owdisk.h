@@ -21,6 +21,7 @@
 #define OW_INIT_EXEC_NAME     "owinit.owx"
 #define OW_INITV_EXEC_NAME    "owinitv.owx"
 #define OW_RESCUE_EXEC_NAME   "owrs.owx"
+#define OW_SHELL_EXEC_NAME    "owsh.owx"
 
 /* Ceiling on any single user-mode image read off the primary volume, in bytes.
  *

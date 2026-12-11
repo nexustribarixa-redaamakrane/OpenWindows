@@ -21,6 +21,7 @@ extern void ow_kprintf(const char *fmt, ...);
 #include "owhello_a64_owx.inc"
 #include "owinitv_a64_owx.inc"
 #include "owrs_a64_owx.inc"
+#include "owsh_a64_owx.inc"
 
 #define A64_INIT_NAME "owinit.a64"
 #define A64_INIT_OWX_NAME "owinit.owx"
@@ -103,6 +104,11 @@ OW_STATUS ow_aarch64_seed_owx_init(void) {
     st = OwFsOwfsWrite("owrs.owx", g_owrs_a64_owx, g_owrs_a64_owx_size);
     if (ow_status_success(st)) OwHalUartWriteString("[A64-INIT] seeded owrs.owx (AArch64)\r\n");
     else OwHalUartWriteString("[A64-INIT] seed owrs.owx FAILED\r\n");
+    st = OwFsOwfsCreate("owsh.owx", &ino);
+    if (!ow_status_success(st)) { }
+    st = OwFsOwfsWrite("owsh.owx", g_owsh_a64_owx, g_owsh_a64_owx_size);
+    if (ow_status_success(st)) OwHalUartWriteString("[A64-INIT] seeded owsh.owx (AArch64)\r\n");
+    else OwHalUartWriteString("[A64-INIT] seed owsh.owx FAILED\r\n");
     /* Optional proof image (not primary init). */
     st = OwFsOwfsCreate("owhello.owx", &ino);
     if (!ow_status_success(st)) { }

@@ -353,7 +353,7 @@ set(KERNEL_COMMON_SOURCES
 # which file is the fallback rather than the orchestrator.
 
 set(EMERGENCY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/emergency")
-set(EMERGENCY_IMAGES owinitv owrs)
+set(EMERGENCY_IMAGES owinitv owrs owsh)
 
 add_custom_target(emergency_owx)
 
@@ -399,7 +399,7 @@ function(ow_emergency_image NAME ENTRY SYMBOL SIZE_MACRO GUARD NOTE)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/owx_pack.py
                 $<TARGET_FILE:${_pe_target}> ${_owx} --subsystem 0x05
                 ${CIS_DEV_TRUST_PACKER_ARGS}
-        DEPENDS ${_pe_target} ${_src} "${EMERGENCY_DIR}/ow_gate.h"
+        DEPENDS ${_pe_target} ${_src} "${EMERGENCY_DIR}/ow_gate.h" "${EMERGENCY_DIR}/owsh_core.h"
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/owx_pack.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/cis_block.py
         COMMENT "Packing emergency ${NAME}.owx (OWX1 native, subsystem 0x05 recovery)..."
@@ -428,6 +428,9 @@ ow_emergency_image(owinitv owinitv_main g_owinitv_image OWINITV_IMAGE_SIZE
 ow_emergency_image(owrs owrs_main g_owrs_image OWRS_IMAGE_SIZE
     OWRS_IMAGE_GENERATED_H "Generated from emergency/owrs.c by tools/owx_pack.py.")
 
+ow_emergency_image(owsh owsh_main g_owsh_image OWSH_IMAGE_SIZE
+    OWSH_IMAGE_GENERATED_H "Generated from emergency/owsh.c by tools/owx_pack.py.")
+
 # ==============================================================================
 # Per-image seed objects
 # ==============================================================================
@@ -453,9 +456,10 @@ add_library(ow_seed_objs OBJECT
     boot/owinit_seed.c
     boot/owinitv_seed.c
     boot/owrs_seed.c
+    boot/owsh_seed.c
     boot/owchk_seed.c
 )
-add_dependencies(ow_seed_objs owinit_image owinitv_image owrs_image)
+add_dependencies(ow_seed_objs owinit_image owinitv_image owrs_image owsh_image)
 target_include_directories(ow_seed_objs PRIVATE ${OW_INCLUDE_DIRS})
 target_compile_options(ow_seed_objs PRIVATE
     -std=c99 -ffreestanding -nostdlib -fno-stack-protector
@@ -578,11 +582,12 @@ set(HOSTTEST_SOURCES
     # and CMake will not know to produce them unless they are listed as sources.
     ${EMERGENCY_DIR}/owinitv_image.h
     ${EMERGENCY_DIR}/owrs_image.h
+    ${EMERGENCY_DIR}/owsh_image.h
 )
 
 add_executable(hosttest ${HOSTTEST_SOURCES})
 add_dependencies(hosttest ow_terminal_font)
-add_dependencies(hosttest owinit_image owinitv_image owrs_image)
+add_dependencies(hosttest owinit_image owinitv_image owrs_image owsh_image)
 target_include_directories(hosttest PRIVATE ${OW_INCLUDE_DIRS})
 target_link_libraries(hosttest PRIVATE suas_static suts_static sutr_static)
 target_compile_definitions(hosttest PRIVATE ${CIS_DEV_TRUST_DEFS})

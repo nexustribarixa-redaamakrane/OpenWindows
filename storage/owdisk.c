@@ -370,6 +370,7 @@ bool OwDiskUsfsMounted(void) { return g_usfs_mounted; }
 __attribute__((weak)) bool OwDiskSeedTestOwinit(void)  { return false; }
 __attribute__((weak)) bool OwDiskSeedTestOwinitv(void) { return false; }
 __attribute__((weak)) bool OwDiskSeedTestOwrs(void)    { return false; }
+__attribute__((weak)) bool OwDiskSeedTestOwsh(void)   { return false; }
 
 /* openwinkrnl.chk is not one of the three userspace images, so it is seeded
  * separately and unconditionally rather than being hung off one of them.  Every
@@ -553,6 +554,8 @@ void OwDiskProbeUserspace(OW_USERSPACE_PROBE* out) {
         g_seeded_chk = true;
         (void)OwDiskSeedTestChk();
     }
+    /* Optional full shell image (OWSH). Not part of emergency boot state. */
+    { static bool seeded_owsh = false; if (!seeded_owsh) { seeded_owsh = true; (void)OwDiskSeedTestOwsh(); } }
 
     /* The crash-dump fixture is seeded last, after the image survey, so that the
      * dump a build carries is written into a volume that is already known to be

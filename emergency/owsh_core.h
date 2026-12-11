@@ -1,113 +1,106 @@
-/* owsh_core.h - shared native shell core for OWSH/OWRS (freestanding C). */
+/* owsh_core.h - shared native PowerShell-styled shell core for OWSH/OWRS.
+ * Freestanding C99, no libc, no .NET/PowerShell runtime.
+ * Uses the Ring-3 OW gate ABI (emergency/ow_gate.h). */
 #ifndef OWSH_CORE_H
 #define OWSH_CORE_H
 
 #include "ow_gate.h"
 
-#ifndef OWSH_LINE_MAX
-#define OWSH_LINE_MAX 96
-#endif
-#ifndef OWSH_ARGS_MAX
-#define OWSH_ARGS_MAX 8
-#endif
+typedef unsigned char      owsh_u8;
+typedef unsigned int       owsh_u32;
+typedef unsigned long long owsh_u64;
+typedef long long          owsh_i64;
 
-typedef struct {
-    const char *Name;
-    const char *Verb;
-    const char *Noun;
-    const char *Help;
-    int Restricted; /* 1 = available in OWRS */
-} OWSH_CMD;
+#define OWSH_MAX_LINE 256
+#define OWSH_MAX_ARGS 16
+#define OWSH_MAX_NAME 64
 
-typedef struct {
-    int   Argc;
-    char *Argv[OWSH_ARGS_MAX];
-    char  Buf[OWSH_LINE_MAX];
-} OWSH_LINE;
+static inline owsh_u32 owsh_strlen(const char* s){ owsh_u32 n=0; while(s && s[n]) n++; return n; }
+static inline int owsh_streq(const char* a, const char* b){ owsh_u32 i=0; if(!a||!b) return 0; while(a[i] && b[i]){ if(a[i]!=b[i]) return 0; i++; } return a[i]==b[i]; }
+static inline int owsh_starts(const char* s, const char* p){ owsh_u32 i=0; if(!s||!p) return 0; while(p[i]){ if(s[i]!=p[i]) return 0; i++; } return 1; }
+static inline char owsh_lower(char c){ if(c>='A'&&c<='Z') return (char)(c+('a'-'A')); return c; }
+static inline int owsh_ieq(const char* a, const char* b){ owsh_u32 i=0; if(!a||!b) return 0; while(a[i]&&b[i]){ if(owsh_lower(a[i])!=owsh_lower(b[i])) return 0; i++; } return a[i]==b[i]; }
+static inline int owsh_ieq_n(const char* a, const char* b, owsh_u32 n){ owsh_u32 i=0; for(i=0;i<n;i++){ char ca=a?a[i]:0; char cb=b?b[i]:0; if(owsh_lower(ca)!=owsh_lower(cb)) return 0; if(!ca) return 1; } return 1; }
+static inline void owsh_copy(char* dst, owsh_u32 cap, const char* src){ owsh_u32 i=0; if(!dst||cap==0) return; if(!src){ dst[0]=0; return; } while(src[i] && i+1<cap){ dst[i]=src[i]; i++; } dst[i]=0; }
 
-static void owsh_puts(const char *s) { ow_gate_puts(s); }
-static void owsh_putc(char c) { ow_gate_putc(c); }
+static inline void owsh_puts(const char* s){ (void)ow_gate_puts(s); }
+static inline void owsh_putc(char c){ ow_gate_putc(c); }
+static inline void owsh_put_u32(owsh_u32 v){ char b[16]; int i=0; if(v==0){ owsh_putc('0'); return; } while(v && i<15){ b[i++]=(char)('0'+(v%10)); v/=10; } while(i--) owsh_putc(b[i]); }
+static inline void owsh_put_i64(owsh_i64 v){ if(v<0){ owsh_putc('-'); owsh_put_u32((owsh_u32)(0-v)); } else owsh_put_u32((owsh_u32)v); }
 
-static void owsh_put_u64(uint64_t v) {
-    char d[20]; int n = 0;
-    if (v == 0) { owsh_putc('0'); return; }
-    while (v && n < (int)sizeof(d)) { d[n++] = (char)('0' + (int)(v % 10u)); v /= 10u; }
-    while (n--) owsh_putc(d[n]);
-}
-
-static int owsh_char_eq(char a, char b) {
-    if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
-    if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
-    return a == b;
-}
-
-static int owsh_streq(const char *a, const char *b) {
-    if (!a || !b) return 0;
-    while (*a && *b) { if (!owsh_char_eq(*a++, *b++)) return 0; }
-    return *a == *b;
-}
-
-static int owsh_starts(const char *s, const char *p) {
-    while (*p) { if (!*s || !owsh_char_eq(*s++, *p++)) return 0; }
-    return 1;
-}
-
-static void owsh_trim(char *s) {
-    char *p = s, *q;
-    while (*p == ' ' || *p == '\t') p++;
-    if (p != s) {
-        q = s;
-        while (*p) *q++ = *p++;
-        *q = 0;
+static inline int owsh_readline(char* out, owsh_u32 cap){
+    owsh_u32 n=0; if(!out||cap==0) return 0; out[0]=0;
+    for(;;){
+        int c = ow_gate_getc_wait();
+        if(c=='\r' || c=='\n'){ owsh_puts("\n"); out[n]=0; return (int)n; }
+        if((c==8 || c==127) && n>0){ n--; out[n]=0; owsh_puts("\b \b"); continue; }
+        if(c>=32 && c<127 && n+1<cap){ out[n++]=(char)c; out[n]=0; owsh_putc((char)c); }
     }
-    q = s;
-    while (*q) q++;
-    while (q > s && (q[-1] == ' ' || q[-1] == '\t' || q[-1] == '\r' || q[-1] == '\n')) { q[-1] = 0; q--; }
 }
 
-static int owsh_parse_line(OWSH_LINE *ln, const char *text) {
-    int i = 0, j = 0;
-    char c;
-    if (!ln || !text) return 0;
-    ln->Argc = 0;
-    while (text[i] && j < OWSH_LINE_MAX - 1) { ln->Buf[j++] = text[i++]; }
-    ln->Buf[j] = 0;
-    owsh_trim(ln->Buf);
-    i = 0;
-    while (ln->Buf[i]) {
-        while (ln->Buf[i] == ' ' || ln->Buf[i] == '\t') i++;
-        if (!ln->Buf[i]) break;
-        if (ln->Argc >= OWSH_ARGS_MAX) break;
-        ln->Argv[ln->Argc++] = &ln->Buf[i];
-        while (ln->Buf[i] && ln->Buf[i] != ' ' && ln->Buf[i] != '\t') i++;
-        c = ln->Buf[i];
-        if (!c) break;
-        ln->Buf[i++] = 0;
+static inline owsh_u32 owsh_split(char* line, char** argv, owsh_u32 maxv){
+    owsh_u32 argc=0; char* p=line; int inq=0;
+    if(!line||!argv||maxv==0) return 0;
+    while(*p){
+        while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n') p++;
+        if(!*p) break;
+        if(argc+1>=maxv) break;
+        argv[argc++]=p;
+        while(*p){
+            if(*p=='"'){ inq=!inq; /* remove quote by shifting left */ {
+                char* q=p; while(*q){ *q=*(q+1); q++; } continue; }
+            }
+            if(!inq && (*p==' '||*p=='\t'||*p=='\r'||*p=='\n')) break;
+            p++;
+        }
+        if(*p){ *p++=0; }
     }
-    return ln->Argc;
+    argv[argc]=0;
+    return argc;
 }
 
-static const char *owsh_get_named(OWSH_LINE *ln, const char *name) {
-    int i;
-    if (!ln || !name) return (const char*)0;
-    for (i = 1; i < ln->Argc; i++) {
-        const char *a = ln->Argv[i];
-        if ((a[0] == '-' || a[0] == '/') && owsh_streq(a + 1, name)) {
-            if (i + 1 < ln->Argc) return ln->Argv[i + 1];
-            return "";
+/* Canonical command names are PowerShell-styled Verb-Noun. */
+static inline const char* owsh_canonical(const char* cmd){
+    if(!cmd||!cmd[0]) return "";
+    if(owsh_ieq(cmd,"help")||owsh_ieq(cmd,"Get-Help")||owsh_ieq(cmd,"?")) return "Get-Help";
+    if(owsh_ieq(cmd,"clear")||owsh_ieq(cmd,"cls")||owsh_ieq(cmd,"Clear-Host")) return "Clear-Host";
+    if(owsh_ieq(cmd,"exit")||owsh_ieq(cmd,"quit")||owsh_ieq(cmd,"Exit-Shell")) return "Exit-Shell";
+    if(owsh_ieq(cmd,"echo")||owsh_ieq(cmd,"Write-Output")) return "Write-Output";
+    if(owsh_ieq(cmd,"pwd")||owsh_ieq(cmd,"gl")||owsh_ieq(cmd,"Get-Location")) return "Get-Location";
+    if(owsh_ieq(cmd,"ls")||owsh_ieq(cmd,"dir")||owsh_ieq(cmd,"gci")||owsh_ieq(cmd,"Get-ChildItem")) return "Get-ChildItem";
+    if(owsh_ieq(cmd,"cat")||owsh_ieq(cmd,"type")||owsh_ieq(cmd,"gc")||owsh_ieq(cmd,"Get-Content")) return "Get-Content";
+    if(owsh_ieq(cmd,"ps")||owsh_ieq(cmd,"gps")||owsh_ieq(cmd,"Get-Process")) return "Get-Process";
+    if(owsh_ieq(cmd,"ver")||owsh_ieq(cmd,"version")||owsh_ieq(cmd,"Get-Version")) return "Get-Version";
+    if(owsh_ieq(cmd,"mem")||owsh_ieq(cmd,"Get-Memory")) return "Get-Memory";
+    if(owsh_ieq(cmd,"sysinfo")||owsh_ieq(cmd,"Get-SystemInfo")) return "Get-SystemInfo";
+    if(owsh_ieq(cmd,"run")||owsh_ieq(cmd,"start")||owsh_ieq(cmd,"Start-Process")) return "Start-Process";
+    if(owsh_ieq(cmd,"fs")||owsh_ieq(cmd,"Get-Storage")) return "Get-Storage";
+    if(owsh_ieq(cmd,"reboot")||owsh_ieq(cmd,"Restart-Computer")) return "Restart-Computer";
+    return cmd;
+}
+
+/* Find named argument value: -Name value. Returns 1 if found. */
+static inline int owsh_arg_named(int argc, char** argv, const char* name, const char** out){
+    int i; if(out) *out=0;
+    for(i=1;i<argc;i++){
+        if(argv[i][0]=='-' && owsh_ieq(argv[i]+1,name)){
+            if(i+1<argc){ if(out) *out=argv[i+1]; return 1; }
+            if(out) *out=""; return 1;
         }
     }
-    return (const char*)0;
+    return 0;
 }
-
-static const char *owsh_first_positional(OWSH_LINE *ln) {
-    int i;
-    for (i = 1; i < ln->Argc; i++) {
-        if (ln->Argv[i][0] != '-' && ln->Argv[i][0] != '/') return ln->Argv[i];
-        /* skip named arg value */
-        if (i + 1 < ln->Argc) i++;
+static inline const char* owsh_arg_pos(int argc, char** argv, int pos){
+    int i, n=0;
+    for(i=1;i<argc;i++){
+        if(argv[i][0]=='-'){ /* skip option; skip value if next is non-option and not known bool */ i++; continue; }
+        n++; if(n==pos) return argv[i];
     }
-    return (const char*)0;
+    /* fallback: first non-dash arg after command */
+    for(i=1;i<argc;i++){ if(argv[i][0]!='-') { if(pos==1) return argv[i]; pos--; } }
+    return 0;
 }
 
-#endif /* OWSH_CORE_H */
+static inline void owsh_print_obj_kv(const char* k, const char* v){ owsh_puts(k); owsh_puts(": "); owsh_puts(v?v:""); owsh_puts("\n"); }
+
+#endif

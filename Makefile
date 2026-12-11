@@ -540,7 +540,7 @@ EMERGENCY_CFLAGS = -std=c99 -ffreestanding -nostdlib -fno-stack-protector \
                    -fno-pie -fno-builtin -fno-asynchronous-unwind-tables \
                    -O2 -Wall -Wextra -Werror -I$(EMERGENCY_DIR)
 
-EMERGENCY_IMAGES = owinitv owrs
+EMERGENCY_IMAGES = owinitv owrs owsh
 EMERGENCY_OWX    = $(EMERGENCY_IMAGES:%=$(EMERGENCY_DIR)/%.owx)
 EMERGENCY_HDRS   = $(EMERGENCY_IMAGES:%=$(EMERGENCY_DIR)/%_image.h)
 
@@ -607,6 +607,7 @@ $(CIS_STAMP): FORCE
 OWINIT_SEED_OBJ  = boot/owinit_seed.o
 OWINITV_SEED_OBJ = boot/owinitv_seed.o
 OWRS_SEED_OBJ    = boot/owrs_seed.o
+OWSH_SEED_OBJ    = boot/owsh_seed.o
 # openwinkrnl.chk is the sentinel's kernel-checksum fixture.  It is not a
 # userspace image, so it is not part of the per-image set, but every seeded test
 # image needs it: the kernel-integrity phase (Phase 5c.2, before the init
@@ -614,7 +615,7 @@ OWRS_SEED_OBJ    = boot/owrs_seed.o
 # that omits this looks like a kernel-integrity failure rather than a missing
 # fixture.
 OWCHK_SEED_OBJ   = boot/owchk_seed.o
-SEED_OBJS        = $(OWINIT_SEED_OBJ) $(OWINITV_SEED_OBJ) $(OWRS_SEED_OBJ) $(OWCHK_SEED_OBJ)
+SEED_OBJS        = $(OWINIT_SEED_OBJ) $(OWINITV_SEED_OBJ) $(OWRS_SEED_OBJ) $(OWSH_SEED_OBJ) $(OWCHK_SEED_OBJ)
 
 # CIS_DEV_TRUST changes CFLAGS for every kernel and seed object, but make cannot
 # see a flag change on its own.  Depend on the value-stamped CIS_STAMP so that
@@ -691,6 +692,17 @@ $(EMERGENCY_DIR)/owrs_image.h: $(EMERGENCY_DIR)/owrs.owx tools/embed_owx.py
 	    --guard OWRS_IMAGE_GENERATED_H \
 	    --note "Generated from emergency/owrs.c by tools/owx_pack.py."
 
+$(EMERGENCY_DIR)/owsh.owx: $(EMERGENCY_DIR)/owsh.c $(EMERGENCY_DIR)/ow_gate.h $(EMERGENCY_DIR)/owsh_core.h tools/owx_pack.py tools/cis_block.py $(CIS_STAMP)
+	gcc $(EMERGENCY_CFLAGS) -c $< -o $(EMERGENCY_DIR)/owsh.o
+	gcc $(EMERGENCY_CFLAGS) -Wl,-e,owsh_main -o $(EMERGENCY_DIR)/owsh.pe $(EMERGENCY_DIR)/owsh.o
+	python tools/owx_pack.py $(EMERGENCY_DIR)/owsh.pe $@ --subsystem 0x05 $(OWX_SIGN_ARGS)
+
+$(EMERGENCY_DIR)/owsh_image.h: $(EMERGENCY_DIR)/owsh.owx tools/embed_owx.py
+	python tools/embed_owx.py $< $@ --no-pack \
+	    --symbol g_owsh_image --size-macro OWSH_IMAGE_SIZE \
+	    --guard OWSH_IMAGE_GENERATED_H \
+	    --note "Generated from emergency/owsh.c by tools/owx_pack.py."
+
 boot/owinitv_seed.o: boot/owinitv_seed.c storage/owdisk.h $(EMERGENCY_DIR)/owinitv_image.h
 	@mkdir -p boot
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -738,8 +750,8 @@ $(QEMU_DIR)/qemu_entry.o: boot/qemu_entry.c
 # resolves to state 1 and owinit.owx is PID 1.  The emergency image (make
 # qemu-emergency) carries only the other two, which is the same kernel sources
 # with a different seed set on the link line and resolves to state 2.
-TEST_SEED_OBJS  = $(OWINIT_SEED_OBJ) $(OWINITV_SEED_OBJ) $(OWRS_SEED_OBJ) $(OWCHK_SEED_OBJ)
-EMERGENCY_SEEDS = $(OWINITV_SEED_OBJ) $(OWRS_SEED_OBJ) $(OWCHK_SEED_OBJ)
+TEST_SEED_OBJS  = $(OWINIT_SEED_OBJ) $(OWINITV_SEED_OBJ) $(OWRS_SEED_OBJ) $(OWSH_SEED_OBJ) $(OWCHK_SEED_OBJ)
+EMERGENCY_SEEDS = $(OWINITV_SEED_OBJ) $(OWRS_SEED_OBJ) $(OWSH_SEED_OBJ) $(OWCHK_SEED_OBJ)
 
 $(QEMU_BIN): $(ALL_OBJS) $(TEST_SEED_OBJS) $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(QEMU_DIR)/qboot.o $(QEMU_DIR)/qemu_entry.o boot/qemu.ld
 	@mkdir -p $(QEMU_DIR)
