@@ -107,10 +107,15 @@ void ow_aarch64_unknown_sync(ow_aarch64_frame_t *f) {
         g_a64_fault_log_count = n + 1;
         OwHalUartWriteString("[A64-EXC] unknown sync exception\r\n");
         if (f) {
+            uint64_t sp_el0=0; __asm__ volatile("mrs %0, sp_el0":"=r"(sp_el0));
             a64_exc_hex("[A64-EXC] ESR=", f->esr_el1);
             a64_exc_hex("[A64-EXC] ELR=", f->elr_el1);
             a64_exc_hex("[A64-EXC] FAR=", f->far_el1);
             a64_exc_hex("[A64-EXC] SPSR=", f->spsr_el1);
+            a64_exc_hex("[A64-EXC] SP_EL0=", sp_el0);
+            a64_exc_hex("[A64-EXC] X0=", f->x[0]);
+            a64_exc_hex("[A64-EXC] X1=", f->x[1]);
+            a64_exc_hex("[A64-EXC] X30=", f->x[30]);
         }
     }
     a64_exc_halt("unhandled sync exception");
