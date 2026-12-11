@@ -285,7 +285,7 @@ uint32_t     OwMemAuditUserWindow(uint64_t Pml4Phys, OW_VAD_NODE* VadRoot);
 
 /* Default private run size, in 4 KiB frames. */
 #if defined(__aarch64__)
-#define OW_FRAME_RUN_PAGES 512u
+#define OW_FRAME_RUN_PAGES 2048u
 #else
 #define OW_FRAME_RUN_PAGES 64u
 #endif
