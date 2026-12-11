@@ -82,6 +82,12 @@ trap_common:
     str     x11,      [sp, #F_ELR]
     mrs     x12, spsr_el1
     str     x12,      [sp, #F_SPSR]
+    /* If exception came from EL0, save SP_EL0 as the user SP. */
+    and     x10, x12, #0xF
+    cbnz    x10, .Lsp_from_kernel
+    mrs     x10, sp_el0
+    str     x10, [sp, #F_SP]
+.Lsp_from_kernel:
     mrs     x13, esr_el1
     str     x13,      [sp, #F_ESR]
     mrs     x14, far_el1
