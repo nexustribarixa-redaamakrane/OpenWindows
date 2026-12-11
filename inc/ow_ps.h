@@ -27,7 +27,11 @@
 /* ---- Compile-time limits ------------------------------------------------ */
 #define OW_PS_MAX_PROCESSES     64U
 #define OW_PS_MAX_THREADS       256U
+#if defined(__aarch64__)
+#define OW_PS_KERNEL_STACK      (64U * 1024U)  /* 64 KiB per thread (AArch64 needs more) */
+#else
 #define OW_PS_KERNEL_STACK      (16U * 1024U)  /* 16 KiB per thread */
+#endif
 #define OW_PS_DEFAULT_QUANTUM   10U            /* 100 ms at 100 Hz tick */
 
 #define OW_PS_PID_KERNEL        0U
