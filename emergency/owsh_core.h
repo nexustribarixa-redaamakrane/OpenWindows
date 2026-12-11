@@ -62,7 +62,7 @@ static inline owsh_u32 owsh_split(char* line, char** argv, owsh_u32 maxv){
 /* Canonical command names are PowerShell-styled Verb-Noun. */
 static inline const char* owsh_canonical(const char* cmd){
     if(!cmd||!cmd[0]) return "";
-    if(owsh_ieq(cmd,"help")||owsh_ieq(cmd,"Get-Help")||owsh_ieq(cmd,"?")) return "Get-Help";
+    if(owsh_ieq(cmd,"help")||owsh_ieq(cmd,"Get-Help")||owsh_ieq(cmd,"man")||owsh_ieq(cmd,"?")) return "Get-Help";
     if(owsh_ieq(cmd,"clear")||owsh_ieq(cmd,"cls")||owsh_ieq(cmd,"Clear-Host")) return "Clear-Host";
     if(owsh_ieq(cmd,"exit")||owsh_ieq(cmd,"quit")||owsh_ieq(cmd,"Exit-Shell")) return "Exit-Shell";
     if(owsh_ieq(cmd,"echo")||owsh_ieq(cmd,"Write-Output")) return "Write-Output";
@@ -76,6 +76,9 @@ static inline const char* owsh_canonical(const char* cmd){
     if(owsh_ieq(cmd,"run")||owsh_ieq(cmd,"start")||owsh_ieq(cmd,"Start-Process")) return "Start-Process";
     if(owsh_ieq(cmd,"fs")||owsh_ieq(cmd,"Get-Storage")) return "Get-Storage";
     if(owsh_ieq(cmd,"reboot")||owsh_ieq(cmd,"Restart-Computer")) return "Restart-Computer";
+    if(owsh_ieq(cmd,"alias")||owsh_ieq(cmd,"gal")||owsh_ieq(cmd,"Get-Alias")) return "Get-Alias";
+    if(owsh_ieq(cmd,"gcm")||owsh_ieq(cmd,"Get-Command")) return "Get-Command";
+    if(owsh_ieq(cmd,"history")||owsh_ieq(cmd,"h")||owsh_ieq(cmd,"Get-History")) return "Get-History";
     return cmd;
 }
 

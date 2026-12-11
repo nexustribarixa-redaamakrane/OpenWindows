@@ -12,7 +12,8 @@ static void cmd_help(void){
     owsh_puts("OWSH - PowerShell-styled OpenWindows shell\n");
     owsh_puts("Commands (Verb-Noun + aliases):\n");
     owsh_puts("  Get-Help (help,?)            Show help\n");
-    owsh_puts("  Get-Command                  List commands\n");
+    owsh_puts("  Get-Command (gcm)            List commands\n");
+    owsh_puts("  Get-Alias (gal,alias)        List aliases\n");
     owsh_puts("  Get-Location (pwd,gl)        Show location\n");
     owsh_puts("  Get-ChildItem (ls,dir,gci)   List entries (limited)\n");
     owsh_puts("  Get-Content (cat,type,gc)    Show file content (limited)\n");
@@ -26,8 +27,12 @@ static void cmd_help(void){
 }
 
 static void cmd_get_command(void){
-    const char* cmds[] = {"Get-Help","Get-Command","Get-Location","Get-ChildItem","Get-Content","Get-Process","Get-SystemInfo","Get-Version","Write-Output","Start-Process","Clear-Host","Exit-Shell",0};
+    const char* cmds[] = {"Get-Help","Get-Command","Get-Alias","Get-Location","Get-ChildItem","Get-Content","Get-Process","Get-SystemInfo","Get-Version","Write-Output","Start-Process","Clear-Host","Exit-Shell",0};
     int i; for(i=0;cmds[i];i++){ owsh_puts(cmds[i]); owsh_puts("\n"); }
+}
+static void cmd_alias(void){
+    owsh_puts("Alias      Name\n-----      ----\n");
+    owsh_puts("help,?     Get-Help\necho       Write-Output\ncls,clear  Clear-Host\ngci,ls,dir Get-ChildItem\ngc,cat,type Get-Content\ngl,pwd     Get-Location\ngps,ps     Get-Process\nrun,start  Start-Process\nver        Get-Version\nsysinfo    Get-SystemInfo\ngal,alias  Get-Alias\n");
 }
 
 static void cmd_sysinfo(void){
@@ -65,6 +70,7 @@ static void dispatch(int argc,char** argv){
     const char* cmd = owsh_canonical(argv[0]);
     if(owsh_ieq(cmd,"Get-Help")) { cmd_help(); return; }
     if(owsh_ieq(cmd,"Get-Command")) { cmd_get_command(); return; }
+    if(owsh_ieq(cmd,"Get-Alias")) { cmd_alias(); return; }
     if(owsh_ieq(cmd,"Clear-Host")) { owsh_puts("\x1b[2J\x1b[H"); return; }
     if(owsh_ieq(cmd,"Get-Version")) { owsh_puts("OWSH "); owsh_puts(OWSH_VERSION); owsh_puts(" (PowerShell-styled)\n"); return; }
     if(owsh_ieq(cmd,"Get-Location")) { owsh_puts("Path\n----\n/\n"); return; }
