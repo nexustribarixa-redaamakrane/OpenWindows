@@ -112,9 +112,7 @@ static void start_rescue(void) {
 
     ow_gate_puts(" owinitv: rescue shell (");
     ow_gate_puts(k_rescue_image);
-    ow_gate_puts(") started as PID ");
-    put_num((uint64_t)pid);
-    ow_gate_puts(".\r\n");
+    ow_gate_puts(") started.\r\n");
     ow_gate_puts(" Type 'help' for the command list.\r\n");
 }
 
