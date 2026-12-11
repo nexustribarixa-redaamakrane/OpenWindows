@@ -880,7 +880,7 @@ OW_STATUS OwPsLaunchUserImageEx(OW_PROCESS_OBJECT* Proc, int argc,
      * never be faulted in and a hit ends the task instead. */
     {
         OW_STATUS st = ps_declare_vad(Proc, OW_USER_GUARD_BASE,
-                                      OW_USER_GUARD_TOP, 0u);
+                                      OW_USER_STACK_LO - 1u, 0u);
         if (ow_status_error(st)) return st;
     }
 
