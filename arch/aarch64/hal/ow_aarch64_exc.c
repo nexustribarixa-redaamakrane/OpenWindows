@@ -49,10 +49,11 @@ void ow_aarch64_page_fault(ow_aarch64_frame_t *f, uint64_t far, uint64_t esr) {
     /* Try to resolve user faults (demand paging / stack growth within VAD).
      * OwPfTryResolve is frame-agnostic (ignores Frame/Err) and checks the
      * current thread/process VAD + mapping itself. */
+    int a64_pf_kind = -1;
     if (f && ((f->spsr_el1 & 0xFu) == 0u)) {
         /* EL0 fault: attempt demand resolve. */
-        int kind = OwPfTryResolve((void*)f, far, 0u);
-        if (kind == A64_PF_RESOLVED) {
+        a64_pf_kind = OwPfTryResolve((void*)f, far, 0u);
+        if (a64_pf_kind == A64_PF_RESOLVED) {
             return; /* retry faulting instruction */
         }
         /* unresolved EL0 fault: fall through to bounded diagnostic */
@@ -77,6 +78,7 @@ void ow_aarch64_page_fault(ow_aarch64_frame_t *f, uint64_t far, uint64_t esr) {
                 __asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
                 a64_exc_hex("[A64-EXC] TTBR0=", ttbr0);
                 a64_exc_hex("[A64-EXC] TTBR1=", ttbr1);
+                if (a64_pf_kind >= 0) a64_exc_hex("[A64-EXC] PF_KIND=", (uint64_t)(uint32_t)a64_pf_kind);
                 ow_mmu_debug_dump_pte(ttbr0, far);
             }
         }
