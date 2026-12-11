@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrEmpty($OutDir)) { $OutDir = Join-Path $SrcRoot 'build-arch64-emergency' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-mgeneral-regs-only','-std=c99','-O2','-I',(Join-Path $SrcRoot 'inc'),'-I',(Join-Path $SrcRoot 'arch/aarch64/include'))
+$flags = @('--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie','-nostdlib','-mgeneral-regs-only','-std=c99','-O1','-I',(Join-Path $SrcRoot 'inc'),'-I',(Join-Path $SrcRoot 'arch/aarch64/include'))
 $targets = @(
   @{ Name='owinitv'; Entry='owinitv_main'; Base='0x44100000' },
   @{ Name='owrs';    Entry='owrs_main';    Base='0x44110000' },

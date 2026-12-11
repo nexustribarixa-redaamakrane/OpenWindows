@@ -88,7 +88,7 @@ static void put_num(uint64_t v) {
         digits[n++] = (char)('0' + (int)(v % 10u));
         v /= 10u;
     }
-    while (n-- > 0) ow_gate_putc(digits[n]);
+    while (n > 0) { n--; ow_gate_putc(digits[n]); }
 }
 
 /* Bring up the rescue shell.
