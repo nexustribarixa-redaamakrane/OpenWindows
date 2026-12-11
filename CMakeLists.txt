@@ -215,6 +215,7 @@ set(OW_INCLUDE_DIRS
 # Common kernel sources (shared by PE kernel and host test harness)
 set(KERNEL_COMMON_SOURCES
     core/main.c
+    core/owinitramfs.c
     core/object.c
     core/memory.c
     # Page-fault dispatch.  hal/idt.c calls OwPfDispatch from its common

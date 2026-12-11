@@ -1235,7 +1235,7 @@ HOSTTEST_SRC = tools/hosttest/host_hal.c \
                tools/hosttest/host_cis_loader.c \
                tools/hosttest/host_skto_name.c \
                tools/hosttest/host_superunicode.c \
-               core/main.c core/object.c core/memory.c core/pgfault.c \
+               core/main.c core/owinitramfs.c core/object.c core/memory.c core/pgfault.c \
                core/alpc.c core/runlevel.c \
                rc/rc.c hal/acpi.c \
                diag/bancode_krnl.c vfs/vfs.c net/router.c net/vip.c \

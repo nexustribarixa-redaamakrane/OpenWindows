@@ -85,7 +85,8 @@ static inline int owsh_arg_named(int argc, char** argv, const char* name, const 
     for(i=1;i<argc;i++){
         if(argv[i][0]=='-' && owsh_ieq(argv[i]+1,name)){
             if(i+1<argc){ if(out) *out=argv[i+1]; return 1; }
-            if(out) *out=""; return 1;
+            if(out) *out="";
+            return 1;
         }
     }
     return 0;
