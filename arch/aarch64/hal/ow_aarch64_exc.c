@@ -67,9 +67,12 @@ void ow_aarch64_page_fault(ow_aarch64_frame_t *f, uint64_t far, uint64_t esr) {
             a64_exc_hex("[A64-EXC] FAR=", far);
             a64_exc_hex("[A64-EXC] ESR=", esr);
             if (f) {
+                uint64_t sp_el0 = 0;
+                __asm__ volatile("mrs %0, sp_el0" : "=r"(sp_el0));
                 a64_exc_hex("[A64-EXC] ELR=", f->elr_el1);
                 a64_exc_hex("[A64-EXC] SPSR=", f->spsr_el1);
-                a64_exc_hex("[A64-EXC] SP=", f->sp);
+                a64_exc_hex("[A64-EXC] SP_EL1=", f->sp);
+                a64_exc_hex("[A64-EXC] SP_EL0=", sp_el0);
             }
             {
                 uint64_t ttbr0=0, ttbr1=0;
