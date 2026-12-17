@@ -60,6 +60,8 @@
 #endif
 
 /* Kernel-specific BANcode (B+) */
+/* Existing IDs keep stable names; new IDs use NT-like names for real OW
+ * features. Gaps are intentionally left for future subsystems. */
 #define OW_B_PAGE_FAULT_FATAL 0x0011A000U
 #define OW_B_SENTINEL_INTEGRITY_FAIL 0x0011A001U
 #define OW_B_TIER_EXTENSION_VIOLATION 0x0011A002U
@@ -67,6 +69,14 @@
 #define OW_B_VFS_CORRUPT 0x0011A004U
 #define OW_B_OWINIT_MISSING 0x0011A005U
 #define OW_B_OWINIT_FAILED  0x0011A006U
+/* 0x0011A007 reserved */
+#define OW_B_IRQL_NOT_LESS_OR_EQUAL 0x0011A008U
+#define OW_B_KERNEL_STACK_OVERFLOW 0x0011A009U
+#define OW_B_MEMORY_MANAGEMENT 0x0011A00AU
+#define OW_B_BAD_POOL_HEADER 0x0011A00BU
+#define OW_B_SYSTEM_SERVICE_EXCEPTION 0x0011A00CU
+#define OW_B_CRITICAL_OBJECT_CORRUPTION 0x0011A00DU
+/* 0x0011A00E-0x0011A00F reserved */
 
 OW_STATUS OwDiagInitialize(void);
 void OwDiagLogStarted(const char *Name);
