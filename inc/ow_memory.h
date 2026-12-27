@@ -74,6 +74,8 @@ typedef struct _OW_VAD_NODE {
 
 OW_STATUS    OwMemInitialize(void);
 void*        OwMemAllocatePage(void);
+void         OwMemFreePage(void* Page);
+void         OwMemFreePages(uint64_t BasePhys, uint32_t Count);
 OW_VAD_NODE* OwMemCreateVad(uint64_t Start, uint64_t End, uint64_t Protect);
 void         OwMemFreeVad(OW_VAD_NODE* Node);
 OW_STATUS    OwMemInsertVad(OW_VAD_NODE** Root, OW_VAD_NODE* Node);

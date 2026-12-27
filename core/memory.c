@@ -9,7 +9,7 @@
 #include "../kirql/ow_kirql_internal.h"
 #include "../lib/kalloc.h"
 
-/* Static 16MB physical frame allocator.
+/* Static 16MB physical frame allocator (bitmap page-frame allocator).
  *
  * The 4096-byte alignment is mandatory, not cosmetic: page-table pages are
  * consumed as CR3 roots, and the CPU masks CR3[11:0] before using the value as
@@ -18,7 +18,10 @@
  * not-present -- which shows up as a triple fault on the first CR3 switch,
  * with no page-fault report at all. */
 static uint8_t g_PhysicalRam[16U * 1024U * 1024U] __attribute__((aligned(4096)));
-static size_t g_RamPointer = 0;
+static size_t g_UsedBytes = 0;
+#define OW_TOTAL_PAGES (sizeof(g_PhysicalRam) / OW_PAGE_SIZE)
+static uint8_t g_FrameBitmap[OW_TOTAL_PAGES / 8U];
+static uint32_t g_FrameAllocHint = 0;
 
 /* ---- OWKSan Phase 2/3: read-only frame-arena registry --------------------
  * Frame owners register here; OWKPageSan audits the registered arenas instead
@@ -82,8 +85,6 @@ OW_STATUS OwMemFrameArenaRegister(uint64_t Base, uint64_t Bytes,
  * reported side by side precisely so they are not conflated. */
 static uint64_t s_FirmwareBytes = 0;
 
-#define OW_TOTAL_PAGES (sizeof(g_PhysicalRam) / OW_PAGE_SIZE)
-
 /* Kernel-wide committed-page count (Phase 3).  Declared up here because
  * OwMemInitialize resets it before the run/commit code below is reached. */
 static uint32_t s_CommitTotal;
@@ -112,8 +113,12 @@ static void vad_pool_build(void) {
   s_VadPoolReady = 1;
 }
 
+static void ow_frame_reserve_nonram(void);
+
 OW_STATUS OwMemInitialize(void) {
-  g_RamPointer = 0;
+  ow_memset(g_FrameBitmap, 0, sizeof(g_FrameBitmap));
+  g_UsedBytes = 0;
+  g_FrameAllocHint = 0;
   s_CommitTotal = 0;
   s_FrameArenaCount = 0u;
   vad_pool_build();
@@ -123,10 +128,12 @@ OW_STATUS OwMemInitialize(void) {
   s_BootPml4 = 0;
   s_BootPml4 = ow_mmu_read_root();
 #endif
+  /* Reserve non-RAM windows so the page-frame allocator never hands them out. */
+  ow_frame_reserve_nonram();
   /* Register the static frame arena: physical base (identity-mapped), full
-   * extent, and the live counter the allocator advances on every allocation. */
+   * extent, and the live committed-byte counter maintained by the allocator. */
   (void)OwMemFrameArenaRegister((uint64_t)(uintptr_t)g_PhysicalRam,
-                                (uint64_t)sizeof(g_PhysicalRam), &g_RamPointer);
+                                (uint64_t)sizeof(g_PhysicalRam), &g_UsedBytes);
   return OW_SUCCESS;
 }
 
@@ -203,56 +210,123 @@ static const struct { uintptr_t Lo; uintptr_t Hi; } s_NonRam[OW_NONRAM_COUNT] = 
   { 0xA0000u, 0x100000u },  /* VGA aperture, BIOS ROM     */
 };
 
-static void ow_ram_avoid_nonram(size_t Span) {
-  uintptr_t base = (uintptr_t)g_PhysicalRam;
-  unsigned i;
+static inline void ow_frame_set(uint32_t idx) {
+  g_FrameBitmap[idx >> 3] |= (uint8_t)(1u << (idx & 7u));
+}
+static inline void ow_frame_clear(uint32_t idx) {
+  g_FrameBitmap[idx >> 3] &= (uint8_t)~(1u << (idx & 7u));
+}
+static inline bool ow_frame_used(uint32_t idx) {
+  return (g_FrameBitmap[idx >> 3] & (uint8_t)(1u << (idx & 7u))) != 0;
+}
 
-  /* g_RamPointer only ever moves forward here, so this terminates. */
+static bool ow_frame_is_nonram(uint32_t idx) {
+  uintptr_t base = (uintptr_t)g_PhysicalRam;
+  uintptr_t a = base + (uintptr_t)idx * OW_PAGE_SIZE;
+  uintptr_t b = a + OW_PAGE_SIZE;
+  unsigned i;
   for (i = 0; i < OW_NONRAM_COUNT; i++) {
-    uintptr_t a = base + g_RamPointer;
-    if (a >= s_NonRam[i].Hi) continue;
-    /* Compare by distance from Lo, not a + Span: a huge span must not wrap
-     * around and look like a window that fits below the non-RAM hole. */
-    if (a < s_NonRam[i].Lo && Span <= s_NonRam[i].Lo - a) return;
-    g_RamPointer = (size_t)(s_NonRam[i].Hi - base);
-    i = (unsigned)-1;               /* re-test from the first window */
+    if (a < s_NonRam[i].Hi && b > s_NonRam[i].Lo) return true;
+  }
+  return false;
+}
+
+static void ow_frame_reserve_nonram(void) {
+  uint32_t i;
+  for (i = 0; i < (uint32_t)OW_TOTAL_PAGES; i++) {
+    if (ow_frame_is_nonram(i)) {
+      if (!ow_frame_used(i)) {
+        ow_frame_set(i);
+        g_UsedBytes += OW_PAGE_SIZE;
+      }
+    }
   }
 }
 
 void *OwMemAllocatePage(void) {
-  void *page;
-  ow_ram_avoid_nonram(OW_PAGE_SIZE);
-  /* Compare against the remaining capacity rather than adding to g_RamPointer:
-   * the sum must not be able to wrap and turn an exhausted pool into a pass. */
-  if (g_RamPointer > sizeof(g_PhysicalRam) ||
-      sizeof(g_PhysicalRam) - g_RamPointer < OW_PAGE_SIZE)
-    return (void *)0;
-  page = &g_PhysicalRam[g_RamPointer];
-  g_RamPointer += OW_PAGE_SIZE;
-  OwKMSanNoteUninit(page, OW_PAGE_SIZE);
-  return page;
+  uint32_t total = (uint32_t)OW_TOTAL_PAGES;
+  uint32_t i;
+  for (i = 0; i < total; i++) {
+    uint32_t idx = (g_FrameAllocHint + i) % total;
+    if (ow_frame_used(idx)) continue;
+    if (ow_frame_is_nonram(idx)) {
+      ow_frame_set(idx);
+      g_UsedBytes += OW_PAGE_SIZE;
+      continue;
+    }
+    ow_frame_set(idx);
+    g_UsedBytes += OW_PAGE_SIZE;
+    g_FrameAllocHint = (idx + 1u) % total;
+    {
+      void *page = (void *)(g_PhysicalRam + (size_t)idx * OW_PAGE_SIZE);
+      OwKMSanNoteUninit(page, OW_PAGE_SIZE);
+      return page;
+    }
+  }
+  return (void *)0;
+}
+
+void OwMemFreePage(void* Page) {
+  uintptr_t base = (uintptr_t)g_PhysicalRam;
+  uintptr_t p = (uintptr_t)Page;
+  uint32_t idx;
+  if (!Page) return;
+  if (p < base || p >= base + sizeof(g_PhysicalRam)) return;
+  if (((p - base) & (OW_PAGE_SIZE - 1u)) != 0) return;
+  idx = (uint32_t)((p - base) / OW_PAGE_SIZE);
+  if (!ow_frame_used(idx)) return;
+  if (ow_frame_is_nonram(idx)) return; /* never free reserved holes */
+  ow_frame_clear(idx);
+  if (g_UsedBytes >= OW_PAGE_SIZE) g_UsedBytes -= OW_PAGE_SIZE;
+  g_FrameAllocHint = idx;
 }
 
 uint64_t OwMemAllocatePages(uint32_t Count) {
-  void *pages;
-  size_t span;
+  uint32_t total = (uint32_t)OW_TOTAL_PAGES;
+  uint32_t run = 0;
+  uint32_t start = 0;
+  uint32_t i;
 
   if (Count == 0u) return (uint64_t)0;
-  /* A page count must not be able to wrap the byte span.  On a 64-bit target a
-   * uint32_t count cannot reach this limit, but the check keeps the arithmetic
-   * correct for every size_t width the kernel is built for. */
 #if SIZE_MAX < UINT64_MAX
   if (Count > (uint32_t)(SIZE_MAX / OW_PAGE_SIZE)) return (uint64_t)0;
 #endif
-  span = (size_t)Count * OW_PAGE_SIZE;
-  ow_ram_avoid_nonram(span);
-  if (g_RamPointer > sizeof(g_PhysicalRam) ||
-      span > sizeof(g_PhysicalRam) - g_RamPointer)
-    return (uint64_t)0;
-  pages = &g_PhysicalRam[g_RamPointer];
-  g_RamPointer += span;
-  OwKMSanNoteUninit(pages, span);
-  return (uint64_t)(uintptr_t)pages;
+  for (i = 0; i < total; i++) {
+    if (ow_frame_used(i) || ow_frame_is_nonram(i)) {
+      run = 0;
+      start = i + 1u;
+      continue;
+    }
+    if (run == 0) start = i;
+    run++;
+    if (run == Count) {
+      uint32_t j;
+      for (j = 0; j < Count; j++) {
+        ow_frame_set(start + j);
+        g_UsedBytes += OW_PAGE_SIZE;
+      }
+      g_FrameAllocHint = (start + Count) % total;
+      {
+        void *pages = (void *)(g_PhysicalRam + (size_t)start * OW_PAGE_SIZE);
+        OwKMSanNoteUninit(pages, (size_t)Count * OW_PAGE_SIZE);
+        return (uint64_t)(uintptr_t)pages;
+      }
+    }
+  }
+  return (uint64_t)0;
+}
+
+void OwMemFreePages(uint64_t BasePhys, uint32_t Count) {
+  uintptr_t base = (uintptr_t)g_PhysicalRam;
+  uint32_t i;
+  if (Count == 0u) return;
+  if (BasePhys < (uint64_t)base || BasePhys >= (uint64_t)base + sizeof(g_PhysicalRam)) return;
+  if (((BasePhys - (uint64_t)base) & (OW_PAGE_SIZE - 1u)) != 0) return;
+  for (i = 0; i < Count; i++) {
+    uint64_t p = BasePhys + (uint64_t)i * OW_PAGE_SIZE;
+    if (p < (uint64_t)base || p >= (uint64_t)base + sizeof(g_PhysicalRam)) break;
+    OwMemFreePage((void*)(uintptr_t)p);
+  }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1047,7 +1121,7 @@ void OwMemWalkPml4(uint64_t VirtualAddress) {
 }
 
 uint32_t OwMemPagesUsed(void) {
-  return (uint32_t)(g_RamPointer / OW_PAGE_SIZE);
+  return (uint32_t)(g_UsedBytes / OW_PAGE_SIZE);
 }
 
 uint32_t OwMemPagesTotal(void) { return (uint32_t)OW_TOTAL_PAGES; }
