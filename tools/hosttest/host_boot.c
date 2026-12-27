@@ -7472,6 +7472,31 @@ int main(int argc, char **argv) {
   check_window("the page allocator refuses a wrapped page span",
                OwMemAllocatePages(0xFFFFFFFFu) == (uint64_t)0, true);
 
+  /* Bitmap page-frame allocator: free/reuse behavior (Phase 1 hardening). */
+  {
+    void *p1 = OwMemAllocatePage();
+    void *p2 = OwMemAllocatePage();
+    void *p3 = (void*)0;
+    uint32_t used_before = 0;
+    uint32_t used_after = 0;
+    check_window("page allocator returns a page (p1)", p1 != (void*)0, true);
+    check_window("page allocator returns a second page (p2)", p2 != (void*)0, true);
+    check_window("allocated pages are distinct", p1 != p2, true);
+    used_before = OwMemPagesUsed();
+    OwMemFreePage(p1);
+    used_after = OwMemPagesUsed();
+    check_window("freeing a page reduces used page count", used_after + 1u == used_before, true);
+    p3 = OwMemAllocatePage();
+    check_window("allocator reuses a freed frame", p3 == p1, true);
+    /* invalid frees must be no-ops */
+    OwMemFreePage((void*)0);
+    OwMemFreePage((void*)3);
+    OwMemFreePage((void*)p2 + 1);
+    check_window("invalid frees do not corrupt used page count", OwMemPagesUsed() == used_before, true);
+    OwMemFreePage(p2);
+    OwMemFreePage(p3);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Phase 3: Object Manager                                            */
   /* ------------------------------------------------------------------ */
