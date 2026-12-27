@@ -18,6 +18,16 @@
 #include "../storage/owdisk.h"
 
 static char g_CmdLine[512];
+
+/* Submitted-line history (Up/Down recall, SUAS-003/019): newest last,
+ * consecutive duplicates collapsed.  g_HistNav is the recall position
+ * (-1 = the line being edited, whose in-progress text is stashed in
+ * g_HistStash when recall first steps away from it). */
+#define SHELL_HISTORY_MAX 12u
+static char g_History[SHELL_HISTORY_MAX][sizeof(g_CmdLine)];
+static uint32_t g_HistoryCount;
+static int g_HistNav = -1;
+static char g_HistStash[sizeof(g_CmdLine)];
 static bool g_ShellRunning = false;
 static uint32_t g_AutoIdx = 0;
 
@@ -44,6 +54,8 @@ static const char *const k_InitScript[] = {
     "sucs",
     "sucs ext",
     "sucs",
+    "strata status",
+    "locale",
     "vip mount 1 131200 kernel",
     "vip resolve 1",
     "vip index /boot/bootvid.owd 12 3",
@@ -91,6 +103,12 @@ static const char *const k_InitScript[] = {
     "sucs",
     "alloc 33554432",
     "alloc 18446744073709551615", /* near-UINT64_MAX must not wrap to 0 pages */
+    "date",
+    "money 1234.5 USD",
+    "regex a.c abc",
+    "find interop",
+    "hostname",
+    "link see https://example.com/a on",
     "status"};
 
 static const uint32_t k_InitScriptCount =
@@ -107,39 +125,460 @@ static char *shell_tail_after(const char *token) {
   return (char *)end;
 }
 
-static void shell_read_line(void) {
-  uint32_t pos = 0;
-  while (1) {
-    char c;
-    if (OwHalUartCanRead()) {
-      c = OwHalUartReadChar();
-    } else if (OwHalKbdCanRead()) {
-      c = OwHalKbdReadChar();
+/* Echo accepted text bytes.  OwHalUartWriteChar fans out to serial,
+ * VGA mirror, and the SCTS plane exactly once (see hal/htl.c). */
+static void shell_echo_bytes(const uint8_t *bytes, size_t length) {
+  size_t i;
+  for (i = 0u; i < length; i++) {
+    OwHalUartWriteChar((char)bytes[i]);
+  }
+  /* The VGA mirror line-buffers for bidi paragraph resolution (see
+   * hal/htl.c); editor echo has no trailing newline, so flush here to
+   * keep keystrokes visible on the mirror.  The SCTS plane is fed
+   * immediately by the UART fan-out regardless. */
+  OwHalVgaFlushLine();
+}
+
+/* Editor acceptance of one decoded SUCS codepoint at the cursor.  The
+ * line buffer holds SUTF bytes (never partial sequences); backspace
+ * deletes the preceding STS grapheme cluster; SCP directives and NUL
+ * are refused at ingress.  Returns true when the line was submitted. */
+static void shell_memmove_bytes(char *dst, const char *src, size_t n) {
+  size_t i;
+  if (dst < src) {
+    for (i = 0u; i < n; i++) {
+      dst[i] = src[i];
+    }
+  } else {
+    for (i = n; i > 0u; i--) {
+      dst[i - 1u] = src[i - 1u];
+    }
+  }
+}
+
+static size_t shell_width_of(const uint8_t *bytes, size_t length) {
+  size_t width = OwSuperUnicodeTextWidth(bytes, length);
+  return width == (size_t)-1 ? 1u : width;
+}
+
+static void shell_echo_repeat(char c, size_t count) {
+  size_t i;
+  for (i = 0u; i < count; i++) {
+    OwHalUartWriteChar(c);
+  }
+}
+
+/* Redraw the tail after an in-place edit at the cursor: tail bytes,
+ * then erased-width blanks, then back over both. */
+static void shell_redraw_tail(uint32_t cursor, uint32_t len,
+                              size_t erased_width) {
+  size_t tail_width = shell_width_of((const uint8_t *)g_CmdLine + cursor,
+                                     len - cursor);
+  shell_echo_bytes((const uint8_t *)g_CmdLine + cursor, len - cursor);
+  shell_echo_repeat(' ', erased_width);
+  shell_echo_repeat('\b', tail_width + erased_width);
+}
+
+static bool shell_accept_cp(uint32_t cp, uint32_t *cursor_io,
+                            uint32_t *len_io) {
+  uint8_t encoded[6];
+  size_t encoded_len = 0u;
+
+  if (cp == '\r' || cp == '\n') {
+    shell_echo_bytes((const uint8_t *)"\r\n", 2u);
+    return true;
+  }
+  if (cp == 0u || (cp >= 0x00110000u && cp <= 0x0011FFFFu)) {
+    return false;
+  }
+  /* Any accepted edit abandons history recall position (the recalled
+   * text becomes the current line's own content from here on). */
+  g_HistNav = -1;
+  if (cp == 0x08u || cp == 0x7Fu) {
+    if (*cursor_io > 0u) {
+      size_t cluster = OwSuperUnicodePrevClusterLength(
+          (const uint8_t *)g_CmdLine, *cursor_io);
+      size_t width;
+      if (cluster == 0u || cluster > *cursor_io) {
+        cluster = 1u;
+      }
+      width = shell_width_of((const uint8_t *)g_CmdLine +
+                                 (*cursor_io - (uint32_t)cluster),
+                             cluster);
+      shell_memmove_bytes(g_CmdLine + (*cursor_io - (uint32_t)cluster),
+                          g_CmdLine + *cursor_io,
+                          *len_io - *cursor_io);
+      *cursor_io -= (uint32_t)cluster;
+      *len_io -= (uint32_t)cluster;
+      g_CmdLine[*len_io] = '\0';
+      shell_echo_repeat('\b', width);
+      shell_redraw_tail(*cursor_io, *len_io, width);
+    }
+    return false;
+  }
+  if (!OwSuperUnicodeEncodeCp(cp, encoded, sizeof(encoded), &encoded_len)) {
+    return false;
+  }
+  if (*len_io + encoded_len < sizeof(g_CmdLine)) {
+    size_t i;
+    size_t tail_width = shell_width_of((const uint8_t *)g_CmdLine +
+                                           *cursor_io,
+                                       *len_io - *cursor_io);
+    shell_memmove_bytes(g_CmdLine + *cursor_io + encoded_len,
+                        g_CmdLine + *cursor_io, *len_io - *cursor_io);
+    for (i = 0u; i < encoded_len; i++) {
+      g_CmdLine[*cursor_io + (uint32_t)i] = (char)encoded[i];
+    }
+    *cursor_io += (uint32_t)encoded_len;
+    *len_io += (uint32_t)encoded_len;
+    g_CmdLine[*len_io] = '\0';
+    shell_echo_bytes(encoded, encoded_len);
+    if (*cursor_io < *len_io) {
+      shell_echo_bytes((const uint8_t *)g_CmdLine + *cursor_io,
+                       *len_io - *cursor_io);
+      shell_echo_repeat('\b', tail_width);
+    }
+  }
+  return false;
+}
+
+typedef enum {
+  SHELL_KEY_LEFT,
+  SHELL_KEY_RIGHT,
+  SHELL_KEY_WORD_LEFT,
+  SHELL_KEY_WORD_RIGHT,
+  SHELL_KEY_SENTENCE_LEFT,
+  SHELL_KEY_SENTENCE_RIGHT,
+  SHELL_KEY_HISTORY_PREV,
+  SHELL_KEY_HISTORY_NEXT,
+  SHELL_KEY_HOME,
+  SHELL_KEY_END,
+  SHELL_KEY_DELETE
+} shell_key_action_t;
+
+static void shell_history_push(const char *line, uint32_t len) {
+  uint32_t i;
+  if (len == 0u) {
+    return;
+  }
+  if (g_HistoryCount > 0u &&
+      ow_strcmp(g_History[g_HistoryCount - 1u], line) == 0) {
+    return;
+  }
+  if (g_HistoryCount == SHELL_HISTORY_MAX) {
+    for (i = 1u; i < SHELL_HISTORY_MAX; i++) {
+      ow_memcpy(g_History[i - 1u], g_History[i], sizeof(g_CmdLine));
+    }
+    g_HistoryCount--;
+  }
+  ow_memcpy(g_History[g_HistoryCount], line, (size_t)len + 1u);
+  g_HistoryCount++;
+  g_HistNav = -1;
+}
+
+/* Up/Down recall: replace the edited line with the adjacent history
+ * entry (or the stashed in-progress line past the newest entry),
+ * redrawing over the previous display width. */
+static void shell_history_recall(int delta, uint32_t *cursor_io,
+                                 uint32_t *len_io) {
+  const char *target;
+  uint32_t target_len;
+  size_t old_width;
+  size_t new_width;
+
+  if (g_HistoryCount == 0u) {
+    return;
+  }
+  if (delta < 0) {
+    if (g_HistNav < 0) {
+      ow_memcpy(g_HistStash, g_CmdLine, (size_t)*len_io + 1u);
+      g_HistNav = (int)g_HistoryCount - 1;
+    } else if (g_HistNav > 0) {
+      g_HistNav--;
     } else {
-      continue;
+      return;
     }
-    (void)OwSuperUnicodeInputPush((uint32_t)(uint8_t)c);
-    if (c == '\r' || c == '\n') {
-      OwHalUartWriteChar('\r');
-      OwHalUartWriteChar('\n');
-      break;
+  } else {
+    if (g_HistNav < 0) {
+      return;
     }
-    if (c == 0x08 || c == 0x7F) {
-      if (pos > 0) {
-        pos--;
-        OwHalUartWriteChar('\b');
-        OwHalUartWriteChar(' ');
-        OwHalUartWriteChar('\b');
+    g_HistNav++;
+    if (g_HistNav >= (int)g_HistoryCount) {
+      g_HistNav = -1;
+    }
+  }
+  target = g_HistNav < 0 ? g_HistStash : g_History[g_HistNav];
+  target_len = (uint32_t)ow_strlen(target);
+  old_width = shell_width_of((const uint8_t *)g_CmdLine, *len_io);
+  shell_echo_repeat('\b',
+                    shell_width_of((const uint8_t *)g_CmdLine, *cursor_io));
+  ow_memcpy(g_CmdLine, target, (size_t)target_len + 1u);
+  *len_io = target_len;
+  *cursor_io = target_len;
+  shell_echo_bytes((const uint8_t *)g_CmdLine, target_len);
+  new_width = shell_width_of((const uint8_t *)g_CmdLine, target_len);
+  if (old_width > new_width) {
+    shell_echo_repeat(' ', old_width - new_width);
+    shell_echo_repeat('\b', old_width - new_width);
+  }
+}
+
+/* Cursor motion/deletion over STS clusters and SUSCIL word segments. */
+static void shell_key_action(shell_key_action_t action, uint32_t *cursor_io,
+                             uint32_t *len_io) {
+  size_t segment;
+  size_t width;
+
+  switch (action) {
+  case SHELL_KEY_LEFT:
+    if (*cursor_io == 0u) {
+      return;
+    }
+    segment = OwSuperUnicodePrevClusterLength((const uint8_t *)g_CmdLine,
+                                              *cursor_io);
+    if (segment == 0u || segment > *cursor_io) {
+      segment = 1u;
+    }
+    width = shell_width_of((const uint8_t *)g_CmdLine +
+                               (*cursor_io - (uint32_t)segment),
+                           segment);
+    *cursor_io -= (uint32_t)segment;
+    shell_echo_repeat('\b', width);
+    return;
+  case SHELL_KEY_RIGHT:
+    if (*cursor_io >= *len_io) {
+      return;
+    }
+    segment = OwSuperUnicodeNextClusterLength(
+        (const uint8_t *)g_CmdLine + *cursor_io, *len_io - *cursor_io);
+    if (segment == 0u || *cursor_io + segment > *len_io) {
+      segment = 1u;
+    }
+    shell_echo_bytes((const uint8_t *)g_CmdLine + *cursor_io, segment);
+    *cursor_io += (uint32_t)segment;
+    return;
+  case SHELL_KEY_WORD_LEFT:
+    if (*cursor_io == 0u) {
+      return;
+    }
+    segment = OwSuperUnicodePrevWordLength((const uint8_t *)g_CmdLine,
+                                           *cursor_io);
+    if (segment == 0u || segment > *cursor_io) {
+      segment = 1u;
+    }
+    width = shell_width_of((const uint8_t *)g_CmdLine +
+                               (*cursor_io - (uint32_t)segment),
+                           segment);
+    *cursor_io -= (uint32_t)segment;
+    shell_echo_repeat('\b', width);
+    return;
+  case SHELL_KEY_WORD_RIGHT:
+    if (*cursor_io >= *len_io) {
+      return;
+    }
+    segment = OwSuperUnicodeNextWordLength(
+        (const uint8_t *)g_CmdLine + *cursor_io, *len_io - *cursor_io);
+    if (segment == 0u || *cursor_io + segment > *len_io) {
+      segment = 1u;
+    }
+    shell_echo_bytes((const uint8_t *)g_CmdLine + *cursor_io, segment);
+    *cursor_io += (uint32_t)segment;
+    return;
+  case SHELL_KEY_SENTENCE_LEFT:
+    if (*cursor_io == 0u) {
+      return;
+    }
+    segment = OwSuperUnicodePrevSentenceLength((const uint8_t *)g_CmdLine,
+                                               *cursor_io);
+    if (segment == 0u || segment > *cursor_io) {
+      segment = 1u;
+    }
+    width = shell_width_of((const uint8_t *)g_CmdLine +
+                               (*cursor_io - (uint32_t)segment),
+                           segment);
+    *cursor_io -= (uint32_t)segment;
+    shell_echo_repeat('\b', width);
+    return;
+  case SHELL_KEY_SENTENCE_RIGHT:
+    if (*cursor_io >= *len_io) {
+      return;
+    }
+    segment = OwSuperUnicodeNextSentenceLength(
+        (const uint8_t *)g_CmdLine + *cursor_io, *len_io - *cursor_io);
+    if (segment == 0u || *cursor_io + segment > *len_io) {
+      segment = 1u;
+    }
+    shell_echo_bytes((const uint8_t *)g_CmdLine + *cursor_io, segment);
+    *cursor_io += (uint32_t)segment;
+    return;
+  case SHELL_KEY_HISTORY_PREV:
+    shell_history_recall(-1, cursor_io, len_io);
+    return;
+  case SHELL_KEY_HISTORY_NEXT:
+    shell_history_recall(1, cursor_io, len_io);
+    return;
+  case SHELL_KEY_HOME:
+    width = shell_width_of((const uint8_t *)g_CmdLine, *cursor_io);
+    *cursor_io = 0u;
+    shell_echo_repeat('\b', width);
+    return;
+  case SHELL_KEY_END:
+    shell_echo_bytes((const uint8_t *)g_CmdLine + *cursor_io,
+                     *len_io - *cursor_io);
+    *cursor_io = *len_io;
+    return;
+  case SHELL_KEY_DELETE:
+    if (*cursor_io >= *len_io) {
+      return;
+    }
+    segment = OwSuperUnicodeNextClusterLength(
+        (const uint8_t *)g_CmdLine + *cursor_io, *len_io - *cursor_io);
+    if (segment == 0u || *cursor_io + segment > *len_io) {
+      segment = 1u;
+    }
+    width = shell_width_of((const uint8_t *)g_CmdLine + *cursor_io, segment);
+    shell_memmove_bytes(g_CmdLine + *cursor_io,
+                        g_CmdLine + *cursor_io + segment,
+                        *len_io - *cursor_io - segment);
+    *len_io -= (uint32_t)segment;
+    g_CmdLine[*len_io] = '\0';
+    shell_redraw_tail(*cursor_io, *len_io, width);
+    return;
+  }
+}
+
+/* Line input is SuperUnicode text end to end: PS/2 keys resolve through
+ * STIM (SUAS-019) into SUTF codepoints, UART bytes decode through the
+ * SUTF stream decoder, extended/ANSI cursor keys act on the cursor,
+ * and edited text is segmented by STS clusters / SUSCIL word breaks.
+ * STIM-sourced codepoints are queued to SUTR-015 inside
+ * OwSuperUnicodeInputKeyEvent; UART-sourced ones are queued here. */
+static void shell_read_line(void) {
+  uint32_t cursor = 0;
+  uint32_t len = 0;
+  bool submitted = false;
+  int esc_state = 0; /* 0 ground, 1 after ESC, 2 in CSI params, 3 in CSI modifiers */
+  uint32_t esc_param = 0u;
+
+  OwSuperUnicodeDecodeReset();
+  g_CmdLine[0] = '\0';
+  while (!submitted) {
+    if (OwHalUartCanRead()) {
+      uint8_t byte = (uint8_t)OwHalUartReadChar();
+      uint32_t cp;
+
+      if (esc_state == 1) {
+        esc_state = byte == (uint8_t)'[' ? 2 : 0;
+        continue;
+      }
+      if (esc_state == 2 || esc_state == 3) {
+        if (byte >= (uint8_t)'0' && byte <= (uint8_t)'9') {
+          if (esc_state == 2) {
+            esc_param = esc_param * 10u + (uint32_t)(byte - (uint8_t)'0');
+          }
+          continue;
+        }
+        if (esc_state == 2 && byte == (uint8_t)';') {
+          esc_state = 3;
+          continue;
+        }
+        esc_state = 0;
+        if (byte == (uint8_t)'C') {
+          shell_key_action(esc_param >= 5u ? SHELL_KEY_WORD_RIGHT
+                                           : SHELL_KEY_RIGHT,
+                           &cursor, &len);
+        } else if (byte == (uint8_t)'D') {
+          shell_key_action(esc_param >= 5u ? SHELL_KEY_WORD_LEFT
+                                           : SHELL_KEY_LEFT,
+                           &cursor, &len);
+        } else if (byte == (uint8_t)'A') {
+          shell_key_action(esc_param >= 5u ? SHELL_KEY_SENTENCE_LEFT
+                                           : SHELL_KEY_HISTORY_PREV,
+                           &cursor, &len);
+        } else if (byte == (uint8_t)'B') {
+          shell_key_action(esc_param >= 5u ? SHELL_KEY_SENTENCE_RIGHT
+                                           : SHELL_KEY_HISTORY_NEXT,
+                           &cursor, &len);
+        } else if (byte == (uint8_t)'H') {
+          shell_key_action(SHELL_KEY_HOME, &cursor, &len);
+        } else if (byte == (uint8_t)'F') {
+          shell_key_action(SHELL_KEY_END, &cursor, &len);
+        } else if (byte == (uint8_t)'~') {
+          if (esc_param == 3u) {
+            shell_key_action(SHELL_KEY_DELETE, &cursor, &len);
+          } else if (esc_param == 1u || esc_param == 7u) {
+            shell_key_action(SHELL_KEY_HOME, &cursor, &len);
+          } else if (esc_param == 4u || esc_param == 8u) {
+            shell_key_action(SHELL_KEY_END, &cursor, &len);
+          }
+        }
+        continue;
+      }
+      if (byte == 0x1Bu) {
+        esc_state = 1;
+        esc_param = 0u;
+        continue;
+      }
+      if (OwSuperUnicodeDecodeByte(byte, &cp)) {
+        (void)OwSuperUnicodeInputPush(cp);
+        submitted = shell_accept_cp(cp, &cursor, &len);
       }
       continue;
     }
-    if (pos < sizeof(g_CmdLine) - 1) {
-      g_CmdLine[pos++] = c;
-      OwHalUartWriteChar(c);
+    if (OwHalKbdCanRead()) {
+      OW_KBD_EVENT ev;
+      uint8_t out[16];
+      size_t out_len = 0u;
+      size_t i;
+
+      if (!OwHalKbdReadEvent(&ev)) {
+        continue;
+      }
+      if ((ev.keycode & 0x8000u) != 0u) {
+        /* Extended keys are editor actions, not text. */
+        if (ev.action != OW_KBD_ACT_RELEASE) {
+          uint32_t make = ev.keycode & 0xFFu;
+          bool ctrl = (ev.modifiers & OW_KBD_MOD_CTRL) != 0u;
+          if (make == 0x4Bu) {
+            shell_key_action(ctrl ? SHELL_KEY_WORD_LEFT : SHELL_KEY_LEFT,
+                             &cursor, &len);
+          } else if (make == 0x4Du) {
+            shell_key_action(ctrl ? SHELL_KEY_WORD_RIGHT : SHELL_KEY_RIGHT,
+                             &cursor, &len);
+          } else if (make == 0x48u) {
+            shell_key_action(ctrl ? SHELL_KEY_SENTENCE_LEFT
+                                  : SHELL_KEY_HISTORY_PREV,
+                             &cursor, &len);
+          } else if (make == 0x50u) {
+            shell_key_action(ctrl ? SHELL_KEY_SENTENCE_RIGHT
+                                  : SHELL_KEY_HISTORY_NEXT,
+                             &cursor, &len);
+          } else if (make == 0x47u) {
+            shell_key_action(SHELL_KEY_HOME, &cursor, &len);
+          } else if (make == 0x4Fu) {
+            shell_key_action(SHELL_KEY_END, &cursor, &len);
+          } else if (make == 0x53u) {
+            shell_key_action(SHELL_KEY_DELETE, &cursor, &len);
+          }
+        }
+        continue;
+      }
+      if (!OwSuperUnicodeInputKeyEvent(ev.keycode, ev.modifiers, ev.action,
+                                       out, sizeof(out), &out_len)) {
+        continue;
+      }
+      for (i = 0u; i < out_len && !submitted; i++) {
+        uint32_t cp;
+        if (OwSuperUnicodeDecodeByte(out[i], &cp)) {
+          submitted = shell_accept_cp(cp, &cursor, &len);
+        }
+      }
+      continue;
     }
   }
-  g_CmdLine[pos] = '\0';
-  if (!OwSuperUnicodeValidateSutf((const uint8_t *)g_CmdLine, pos)) {
+  g_CmdLine[len] = '\0';
+  shell_history_push(g_CmdLine, len);
+  if (!OwSuperUnicodeValidateSutf((const uint8_t *)g_CmdLine, len)) {
     ow_kprintf("shell: malformed SUTF command rejected\r\n");
     g_CmdLine[0] = '\0';
   }
@@ -181,6 +620,17 @@ void OwShellPrintHelp(void) {
   ow_kprintf("  sucs              - Show SUCS mode\r\n");
   ow_kprintf("  sucs <base|ext>   - Stage SUCS mode switch\r\n");
   ow_kprintf("  sucs commit       - Apply the staged SUCS mode now (no reboot)\r\n");
+  ow_kprintf("  oktp              - Show SuperUnicode OKTP profile (SUTR-014)\r\n");
+  ow_kprintf("  locale [tag]      - Show/set SUSCIL locale (SLDF)\r\n");
+  ow_kprintf("  strata <cmd>      - STRATA: status|branch|checkout|allocate|relocate|merge|save\r\n");
+  ow_kprintf("  char <name>       - Resolve a named character sequence (SNCS) + properties\r\n");
+  ow_kprintf("  regex <pat> <txt> - SUSCIL regex test (SRE)\r\n");
+  ow_kprintf("  find <pattern>    - Regex-filtered CWD listing (collation order)\r\n");
+  ow_kprintf("  date              - SUSCIL date/time of the uptime clock\r\n");
+  ow_kprintf("  money <amt> [ccy] - SUSCIL currency formatting\r\n");
+  ow_kprintf("  fold <text>       - Transliteration fold (SUSICL)\r\n");
+  ow_kprintf("  hostname [name]   - Show/set SIDN-validated local hostname\r\n");
+  ow_kprintf("  link <text>       - SULDF link scan\r\n");
   ow_kprintf("  vip mount <vol> <sector> <label> - Register volume\r\n");
   ow_kprintf("  vip resolve <vol> - Resolve volume base LBA\r\n");
   ow_kprintf("  vip index <path> <sector> <flags> - Insert FVIP entry\r\n");
@@ -364,6 +814,7 @@ OW_STATUS OwShellRun(void) {
       g_AutoIdx++;
     } else {
       ow_kprintf("ow-krnl> ");
+      OwHalVgaFlushLine();
       shell_read_line();
     }
 
@@ -556,6 +1007,11 @@ OW_STATUS OwShellRun(void) {
           ow_kprintf("Usage: write <name> <text>\r\n");
           continue;
         }
+        if (!OwSuperUnicodeScssNameSafe((const uint8_t *)name,
+                                        ow_strlen(name))) {
+          ow_kprintf("[ERROR] name refused by SCSS identifier policy\r\n");
+          continue;
+        }
         cs = OwVfsCreateFile(name, 0);
         if (ow_status_success(cs) || cs == OW_ERR_ALREADY_EXISTS) {
           if (ow_status_success(OwVfsWriteFile(name, (const uint8_t *)text,
@@ -648,6 +1104,359 @@ OW_STATUS OwShellRun(void) {
           }
         } else {
           ow_kprintf("Usage: sucs [status|base|ext|commit]\r\n");
+        }
+      } else if (ow_strcmp(cmd, "oktp") == 0) {
+        /* SUTR-014 OKTP: the machine-readable OpenWindows text integration
+         * profile.  Reports the cumulative KT levels, the matrix/gap/gate
+         * counts, and runs the citation/level verification gate. */
+        const char *oktp_bad_doc = (const char *)0;
+        size_t oktp_bad_index = 0u;
+        oktp_status_t oktp_st = OwSuperUnicodeOkTpVerify(&oktp_bad_doc,
+                                                         &oktp_bad_index);
+        ow_kprintf("[OKTP] %s\r\n", OwSuperUnicodeOkTpVersion());
+        ow_kprintf("[OKTP] KT-0(encoding)=%u KT-1(bounded)=%u "
+                   "KT-2(console)=%u\r\n",
+                   OwSuperUnicodeOkTpLevelMet(OKTP_LEVEL_KT0) ? 1u : 0u,
+                   OwSuperUnicodeOkTpLevelMet(OKTP_LEVEL_KT1) ? 1u : 0u,
+                   OwSuperUnicodeOkTpLevelMet(OKTP_LEVEL_KT2) ? 1u : 0u);
+        ow_kprintf("[OKTP] matrix=%u gaps=%u gates=%u\r\n",
+                   (unsigned)OwSuperUnicodeOkTpMatrixCount(),
+                   (unsigned)OwSuperUnicodeOkTpGapCount(),
+                   (unsigned)OwSuperUnicodeOkTpGateCount());
+        ow_kprintf("[STRATA] ready=%u head=0x%llX scp=%llu bancode_dropped=%llu bold=%u SUSICL=%s\r\n",
+                   OwSuperUnicodeStrataReady() ? 1u : 0u,
+                   (unsigned long long)OwSuperUnicodeStrataHeadRev(),
+                   (unsigned long long)OwSuperUnicodeScpDirectiveCount(),
+                   (unsigned long long)OwSuperUnicodeScpBancodeDropped(),
+                   OwSuperUnicodeScpBoldActive() ? 1u : 0u,
+                   OwSuperUnicodeStdicVersion());
+        if (oktp_st == OKTP_OK) {
+          ow_kprintf("[OKTP] verify=OK (citation/level gate passed)\r\n");
+        } else {
+          ow_kprintf("[OKTP] verify=FAILED %s doc=%s index=%u\r\n",
+                     OwSuperUnicodeOkTpStatusName(oktp_st),
+                     oktp_bad_doc ? oktp_bad_doc : "(structural)",
+                     (unsigned)oktp_bad_index);
+        }
+      } else if (ow_strcmp(cmd, "locale") == 0) {
+        char *arg = ow_strtok((void *)0, " ");
+        if (!arg) {
+          ow_kprintf("[LOCALE] %s (SUSICl/SLDF)\r\n",
+                     OwSuperUnicodeGetLocale());
+        } else if (OwSuperUnicodeSetLocale(arg)) {
+          ow_kprintf("[LOCALE] set %s\r\n", OwSuperUnicodeGetLocale());
+        } else {
+          ow_kprintf("[LOCALE] unavailable tag '%s'\r\n", arg);
+        }
+      } else if (ow_strcmp(cmd, "strata") == 0) {
+        char *sub = ow_strtok((void *)0, " ");
+        if (!sub || ow_strcmp(sub, "status") == 0) {
+          uint64_t main_head = 0u;
+          (void)OwSuperUnicodeStrataBranchHead("main", &main_head);
+          ow_kprintf("[STRATA] ready=%u sucd=%u head=0x%llX revs=%u "
+                     "main=0x%llX\r\n",
+                     OwSuperUnicodeStrataReady() ? 1u : 0u,
+                     OwSuperUnicodeSucdReady() ? 1u : 0u,
+                     (unsigned long long)OwSuperUnicodeStrataHeadRev(),
+                     (unsigned)OwSuperUnicodeStrataRevisionCount(),
+                     (unsigned long long)main_head);
+        } else if (ow_strcmp(sub, "branch") == 0) {
+          char *name = ow_strtok((void *)0, " ");
+          if (!name) {
+            ow_kprintf("Usage: strata branch <name>\r\n");
+          } else {
+            ow_kprintf("[STRATA] branch '%s': %s\r\n", name,
+                       OwSuperUnicodeStrataBranchCreate(name) ? "created"
+                                                              : "FAILED");
+          }
+        } else if (ow_strcmp(sub, "checkout") == 0) {
+          char *what = ow_strtok((void *)0, " ");
+          if (!what) {
+            ow_kprintf("Usage: strata checkout <branch|rev-hex>\r\n");
+          } else if (OwSuperUnicodeStrataCheckoutBranch(what)) {
+            ow_kprintf("[STRATA] checked out branch '%s'\r\n", what);
+          } else if (OwSuperUnicodeStrataCheckoutRev(
+                         (uint64_t)ow_strtoull(what, (void *)0, 16))) {
+            ow_kprintf("[STRATA] checked out rev 0x%llX\r\n",
+                       (unsigned long long)OwSuperUnicodeStrataHeadRev());
+          } else {
+            ow_kprintf("[STRATA] checkout FAILED for '%s'\r\n", what);
+          }
+        } else if (ow_strcmp(sub, "allocate") == 0) {
+          char *cp_s = ow_strtok((void *)0, " ");
+          char *name = ow_strtok((void *)0, " ");
+          if (!cp_s) {
+            ow_kprintf("Usage: strata allocate <cp-hex> <name>\r\n");
+          } else {
+            uint32_t cp = (uint32_t)ow_strtoull(cp_s, (void *)0, 16);
+            ow_kprintf("[STRATA] allocate U+%X '%s': %s\r\n", cp,
+                       name ? name : "",
+                       OwSuperUnicodeStrataAllocate(cp, name) ? "committed"
+                                                              : "FAILED");
+          }
+        } else if (ow_strcmp(sub, "relocate") == 0) {
+          char *src_s = ow_strtok((void *)0, " ");
+          char *dst_s = ow_strtok((void *)0, " ");
+          if (!src_s || !dst_s) {
+            ow_kprintf("Usage: strata relocate <src-hex> <dst-hex>\r\n");
+          } else {
+            ow_kprintf("[STRATA] relocate U+%llX -> U+%llX: %s\r\n",
+                       (unsigned long long)ow_strtoull(src_s, (void *)0, 16),
+                       (unsigned long long)ow_strtoull(dst_s, (void *)0, 16),
+                       OwSuperUnicodeStrataRelocate(
+                           (uint32_t)ow_strtoull(src_s, (void *)0, 16),
+                           (uint32_t)ow_strtoull(dst_s, (void *)0, 16))
+                           ? "committed"
+                           : "FAILED");
+          }
+        } else if (ow_strcmp(sub, "merge") == 0) {
+          char *name = ow_strtok((void *)0, " ");
+          uint32_t conflicts = 0u;
+          if (!name) {
+            ow_kprintf("Usage: strata merge <branch>\r\n");
+          } else if (OwSuperUnicodeStrataMerge(name, &conflicts)) {
+            ow_kprintf("[STRATA] merged '%s' (head=0x%llX)\r\n", name,
+                       (unsigned long long)OwSuperUnicodeStrataHeadRev());
+          } else if (conflicts != 0u) {
+            ow_kprintf("[STRATA] merge '%s' CONFLICT (%u conflict(s))\r\n",
+                       name, conflicts);
+          } else {
+            ow_kprintf("[STRATA] merge FAILED for '%s'\r\n", name);
+          }
+        } else if (ow_strcmp(sub, "save") == 0) {
+          ow_kprintf("[STRATA] persist: %s\r\n",
+                     OwSuperUnicodeStrataPersist() ? "saved" : "FAILED");
+        } else {
+          ow_kprintf("Usage: strata "
+                     "[status|branch <name>|checkout <branch|rev>|"
+                     "allocate <cp> <name>|relocate <src> <dst>|"
+                     "merge <branch>|save]\r\n");
+        }
+      } else if (ow_strcmp(cmd, "char") == 0) {
+        char *name = ow_strtok((void *)0, " ");
+        uint8_t bytes[64];
+        size_t blen = 0u;
+        if (!name) {
+          ow_kprintf("Usage: char <NAMED-SEQUENCE>\r\n");
+        } else if (OwSuperUnicodeResolveNamedSequence(name, bytes,
+                                                      sizeof(bytes), &blen)) {
+          uint32_t cp = 0u;
+          size_t i;
+          ow_kprintf("[CHAR] %s ->", name);
+          OwSuperUnicodeDecodeReset();
+          for (i = 0u; i < blen; i++) {
+            if (OwSuperUnicodeDecodeByte(bytes[i], &cp)) {
+              ow_kprintf(" U+%04X", cp);
+            }
+          }
+          ow_kprintf("  echo: ");
+          shell_echo_bytes(bytes, blen);
+          ow_kprintf("\r\n");
+          /* Per-codepoint property report (SSP/SIP/SUKEMET/SUEAS/SUEPS
+           * through the façade): script, width, SUVMP state/name, and
+           * whichever specialized property registers the codepoint. */
+          OwSuperUnicodeDecodeReset();
+          for (i = 0u; i < blen; i++) {
+            if (OwSuperUnicodeDecodeByte(bytes[i], &cp)) {
+              uint32_t eff = 0u;
+              uint32_t width = 0u;
+              uint32_t state = 0u;
+              char cname[96];
+              size_t nlen = 0u;
+              uint16_t radical = 0u;
+              uint8_t strokes = 0u;
+              uint8_t gardiner = 0u;
+              uint8_t core = 0u;
+              uint32_t hflags = 0u;
+              uint32_t pflags = 0u;
+              ow_kprintf("[CHAR]   U+%04X script=%u", cp,
+                         OwSuperUnicodeCpScript(cp));
+              if (OwSuperUnicodeCpTextInfo(cp, &eff, &width, &state, cname,
+                                           sizeof(cname), &nlen)) {
+                ow_kprintf(" w=%u state=%u units=%u name=\"%s\"", width,
+                           state, OwSuperUnicodeCpColumnUnits(cp),
+                           nlen > 0u ? cname : "?");
+              }
+              if (OwSuperUnicodeCpIdeographicProps(cp, &radical, &strokes,
+                                                   (uint32_t *)0)) {
+                ow_kprintf(" ideo(rad=%u,str=%u)", radical, strokes);
+              }
+              if (OwSuperUnicodeCpHieroglyphInfo(cp, &gardiner, &core,
+                                                 &hflags)) {
+                ow_kprintf(" hiero(gard=%u,core=%u,kind=0x%X)", gardiner,
+                           core, hflags);
+              }
+              if (OwSuperUnicodeCpPresentation(cp, &pflags) &&
+                  (pflags & OW_SU_PRES_EMOJI) != 0u) {
+                ow_kprintf(" pres=0x%X", pflags);
+              }
+              ow_kprintf("\r\n");
+            }
+          }
+        } else {
+          ow_kprintf("[CHAR] unknown named sequence '%s'\r\n", name);
+        }
+      } else if (ow_strcmp(cmd, "regex") == 0) {
+        char *pattern = ow_strtok((void *)0, " ");
+        char *text = pattern ? shell_tail_after(pattern) : (char *)0;
+        bool matched = false;
+        if (!pattern || !text) {
+          ow_kprintf("Usage: regex <pattern> <text>\r\n");
+        } else if (OwSuperUnicodeRegexTest((const uint8_t *)pattern,
+                                           ow_strlen(pattern),
+                                           (const uint8_t *)text,
+                                           ow_strlen(text), &matched)) {
+          ow_kprintf("[REGEX] %s\r\n", matched ? "MATCH" : "no match");
+        } else {
+          ow_kprintf("[REGEX] invalid pattern or text\r\n");
+        }
+      } else if (ow_strcmp(cmd, "find") == 0) {
+        char *pattern = ow_strtok((void *)0, " ");
+        uint32_t count = 0;
+        OW_STATUS fst;
+        if (!pattern) {
+          ow_kprintf("Usage: find <regex-pattern>\r\n");
+          continue;
+        }
+        fst = OwFsOwfsListFiltered(g_CwdInode, (const uint8_t *)pattern,
+                                   (uint32_t)ow_strlen(pattern), &count);
+        if (ow_status_success(fst)) {
+          ow_kprintf("[FIND] %s: %u entr%s\r\n", g_CwdPath, count,
+                     count == 1u ? "y" : "ies");
+        } else {
+          ow_kprintf("[FIND] FAILED (code 0x%X)\r\n", (unsigned int)fst);
+        }
+      } else if (ow_strcmp(cmd, "date") == 0) {
+        /* SUSCIL/SLDF date formatting of the uptime clock (epoch
+         * 2026-01-01 + uptime days; civil-from-days conversion). */
+        uint64_t ms = OwHalUptimeMs();
+        uint64_t days = ms / 86400000ull;
+        uint64_t rem = ms % 86400000ull;
+        ow_su_datetime_t dt;
+        uint8_t bytes[160];
+        size_t produced = 0u;
+        /* Add the uptime days onto the 2026-01-01 epoch date. */
+        {
+          int64_t yy = 2026;
+          uint32_t mm = 1u;
+          uint32_t dd = 1u;
+          uint64_t left = days;
+          for (;;) {
+            static const uint8_t mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+            uint32_t dim = mdays[mm - 1u];
+            if (mm == 2u &&
+                ((yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0)) {
+              dim = 29u;
+            }
+            if (left < dim) {
+              dd = 1u + (uint32_t)left;
+              break;
+            }
+            left -= dim;
+            mm++;
+            if (mm > 12u) {
+              mm = 1u;
+              yy++;
+            }
+          }
+          dt.year = (int32_t)yy;
+          dt.month = (uint8_t)mm;
+          dt.day = (uint8_t)dd;
+        }
+        dt.hour = (uint8_t)(rem / 3600000ull);
+        dt.minute = (uint8_t)((rem % 3600000ull) / 60000ull);
+        dt.second = (uint8_t)((rem % 60000ull) / 1000ull);
+        dt.nanosecond = 0u;
+        dt.tz_offset_minutes = 0;
+        ow_kprintf("[DATE] uptime %llu ms\r\n", (unsigned long long)ms);
+        if (OwSuperUnicodeFormatDateTime(&dt, OW_SU_DATETIME_BOTH,
+                                         OW_SU_STYLE_MEDIUM, bytes,
+                                         sizeof(bytes), &produced)) {
+          ow_kprintf("[DATE] ");
+          shell_echo_bytes(bytes, produced);
+          ow_kprintf("\r\n");
+        } else {
+          ow_kprintf("[DATE] SUSCIL formatting unavailable\r\n");
+        }
+      } else if (ow_strcmp(cmd, "money") == 0) {
+        char *amount = ow_strtok((void *)0, " ");
+        char *code = ow_strtok((void *)0, " ");
+        uint8_t bytes[160];
+        size_t produced = 0u;
+        if (!amount) {
+          ow_kprintf("Usage: money <amount> [currency-code]\r\n");
+        } else if (OwSuperUnicodeFormatCurrency(amount, code ? code : "USD",
+                                                bytes, sizeof(bytes),
+                                                &produced)) {
+          ow_kprintf("[MONEY] ");
+          shell_echo_bytes(bytes, produced);
+          ow_kprintf("\r\n");
+        } else {
+          ow_kprintf("[MONEY] formatting FAILED for '%s'\r\n", amount);
+        }
+      } else if (ow_strcmp(cmd, "fold") == 0) {
+        char *text = shell_tail_after(cmd);
+        uint8_t bytes[640];
+        size_t produced = 0u;
+        if (!text || !text[0]) {
+          ow_kprintf("Usage: fold <text>\r\n");
+        } else if (OwSuperUnicodeTransliterateFold((const uint8_t *)text,
+                                                   ow_strlen(text), false,
+                                                   bytes, sizeof(bytes),
+                                                   &produced)) {
+          ow_kprintf("[FOLD] ");
+          shell_echo_bytes(bytes, produced);
+          ow_kprintf("\r\n");
+        } else {
+          ow_kprintf("[FOLD] FAILED (malformed SUTF or too long)\r\n");
+        }
+      } else if (ow_strcmp(cmd, "hostname") == 0) {
+        char *name = ow_strtok((void *)0, " ");
+        if (!name) {
+          ow_kprintf("[HOST] %s\r\n", OwNetGetHostname());
+        } else if (!OwSuperUnicodeValidDomainLabel((const uint8_t *)name,
+                                                   ow_strlen(name))) {
+          ow_kprintf("[HOST] '%s' is not a valid SIDN label\r\n", name);
+        } else if (ow_status_success(OwNetSetHostname(name))) {
+          ow_kprintf("[HOST] set %s\r\n", OwNetGetHostname());
+        } else {
+          ow_kprintf("[HOST] FAILED\r\n");
+        }
+      } else if (ow_strcmp(cmd, "link") == 0) {
+        char *text = shell_tail_after(cmd);
+        ow_su_link_span_t spans[16];
+        size_t found = 0u;
+        uint32_t cps[256];
+        size_t cp_count = 0u;
+        size_t blen = 0u;
+        size_t i;
+        if (!text || !text[0]) {
+          ow_kprintf("Usage: link <text>\r\n");
+          continue;
+        }
+        blen = ow_strlen(text);
+        OwSuperUnicodeDecodeReset();
+        for (i = 0u; i < blen && cp_count < 256u; i++) {
+          uint32_t cp = 0u;
+          if (OwSuperUnicodeDecodeByte((uint8_t)text[i], &cp)) {
+            cps[cp_count++] = cp;
+          }
+        }
+        found = OwSuperUnicodeScanLinks((const uint8_t *)text, blen, spans,
+                                        16u);
+        ow_kprintf("[LINK] %u link(s)\r\n", (unsigned)found);
+        for (i = 0u; i < found; i++) {
+          uint32_t j;
+          ow_kprintf("[LINK] kind=%u [%u,%u): ", spans[i].kind,
+                     spans[i].start_cp, spans[i].end_cp);
+          for (j = spans[i].start_cp; j < spans[i].end_cp && j < 256u; j++) {
+            uint8_t enc[6];
+            size_t enc_len = 0u;
+            if (OwSuperUnicodeEncodeCp(cps[j], enc, sizeof(enc), &enc_len)) {
+              shell_echo_bytes(enc, enc_len);
+            }
+          }
+          ow_kprintf("\r\n");
         }
       } else if (ow_strcmp(cmd, "vip") == 0) {
         char *sub = ow_strtok((void *)0, " ");

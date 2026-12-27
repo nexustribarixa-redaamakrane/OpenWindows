@@ -82,14 +82,20 @@ void ow_aarch64_page_fault(ow_aarch64_frame_t *f, uint64_t far, uint64_t esr) {
                 a64_exc_hex("[A64-EXC] TTBR0=", ttbr0);
                 a64_exc_hex("[A64-EXC] TTBR1=", ttbr1);
                 if (a64_pf_kind >= 0) a64_exc_hex("[A64-EXC] PF_KIND=", (uint64_t)(uint32_t)a64_pf_kind);
+                if (f) {
+                    a64_exc_hex("[A64-EXC] X0=", f->x[0]);
+                    a64_exc_hex("[A64-EXC] X1=", f->x[1]);
+                    a64_exc_hex("[A64-EXC] X2=", f->x[2]);
+                    a64_exc_hex("[A64-EXC] X8=", f->x[8]);
+                    a64_exc_hex("[A64-EXC] X30=", f->x[30]);
+                    if (f->elr_el1 >= 0x40000000ULL && f->elr_el1 < 0x50000000ULL) {
+                        volatile uint32_t *ip = (volatile uint32_t *)(uintptr_t)f->elr_el1;
+                        a64_exc_hex("[A64-EXC] INS0=", (uint64_t)ip[0]);
+                    }
+                }
                 ow_mmu_debug_dump_pte(ttbr0, far);
             }
         }
-    }
-    /* Unresolved EL0 user fault: terminate current thread; bounded halt fallback. */
-    if (f && ((f->spsr_el1 & 0xFu) == 0u)) {
-        extern void OwPsExitThread(uint64_t ExitCode);
-        OwPsExitThread((uint64_t)0xA64F0001ULL);
     }
     /* Unresolved EL0 user fault: terminate current thread; bounded halt fallback. */
     if (f && ((f->spsr_el1 & 0xFu) == 0u)) {
@@ -129,7 +135,27 @@ void ow_aarch64_svc(ow_aarch64_frame_t *f) {
     uint64_t p1 = f->x[0];
     uint64_t p2 = f->x[1];
     uint64_t p3 = f->x[2];
+    uint64_t elr_before = f->elr_el1;
+    uint64_t spsr_before = f->spsr_el1;
+    uint64_t sp_before = f->sp;
+    uint64_t lr_before = f->x[30];
     int64_t r = OwSyscallDispatch(id, p1, p2, p3);
+    if (f->elr_el1 != elr_before || f->spsr_el1 != spsr_before || f->sp != sp_before || f->x[30] != lr_before) {
+        OwHalUartWriteString("[A64-SVC] frame corrupted by syscall id=");
+        { char b[12]; int i=0; uint32_t v=id; if(!v){b[i++]='0';} else { char t[12]; int n=0; while(v){t[n++]='0'+(char)(v%10); v/=10;} while(n--) b[i++]=t[n]; } b[i]=0; OwHalUartWriteString(b); }
+        OwHalUartWriteString("\r\n");
+        a64_exc_hex("[A64-SVC] elr before=", elr_before);
+        a64_exc_hex("[A64-SVC] elr after =", f->elr_el1);
+        a64_exc_hex("[A64-SVC] lr  before=", lr_before);
+        a64_exc_hex("[A64-SVC] lr  after =", f->x[30]);
+        a64_exc_hex("[A64-SVC] sp  before=", sp_before);
+        a64_exc_hex("[A64-SVC] sp  after =", f->sp);
+        /* Restore only corrupted fields; do not clobber scheduler-owned frame state. */
+        f->spsr_el1 = spsr_before;
+        f->sp = sp_before;
+        f->x[30] = lr_before;
+        f->elr_el1 = elr_before;
+    }
     f->x[0] = (uint64_t)r;
     /* Skip the svc instruction on return. */
     f->elr_el1 += 4u;

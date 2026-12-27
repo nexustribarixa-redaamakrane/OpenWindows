@@ -5,6 +5,16 @@
 #include "../inc/ow_superunicode.h"
 #include <stdarg.h>
 
+/* Decimal conversions go through SUSICL (SLDF Numbers via
+ * OwSuperUnicodeFormatI64/U64); the hand-rolled loops remain only as
+ * fallback if SUSICL formatting ever fails.  Hex has no SUSICL
+ * presentation form and stays hand-rolled below. */
+static int kfmt_put_s(const char* s, void (*putc)(char, void*), void* ctx) {
+    int n = 0;
+    while (*s) { putc(*s, ctx); n++; s++; }
+    return n;
+}
+
 static int kfmt_out(void (*putc)(char, void*), void* ctx, const char* fmt, va_list ap) {
     int count = 0;
     const char* hex = "0123456789ABCDEF";
@@ -52,24 +62,35 @@ static int kfmt_out(void (*putc)(char, void*), void* ctx, const char* fmt, va_li
         }
         if (*fmt == 'd' || *fmt == 'i') {
             int v = va_arg(ap, int);
-            int i = 0;
-            char tmp[12];
-            if (v < 0) { putc('-', ctx); count++; v = -v; }
-            if (v == 0) { putc('0', ctx); count++; }
-            else {
-                while (v > 0) { tmp[i++] = '0' + (char)(v % 10); v /= 10; }
-                while (i > 0) { putc(tmp[--i], ctx); count++; }
+            char num[32];
+            if (OwSuperUnicodeFormatI64(num, sizeof(num), (long long)v)) {
+                count += kfmt_put_s(num, putc, ctx);
+            } else {
+                int i = 0;
+                char tmp[12];
+                if (v < 0) { putc('-', ctx); count++; v = -v; }
+                if (v == 0) { putc('0', ctx); count++; }
+                else {
+                    while (v > 0) { tmp[i++] = '0' + (char)(v % 10); v /= 10; }
+                    while (i > 0) { putc(tmp[--i], ctx); count++; }
+                }
             }
             fmt++; continue;
         }
         if (*fmt == 'u') {
             unsigned int v = (unsigned int)va_arg(ap, unsigned int);
-            int i = 0;
-            char tmp[12];
-            if (v == 0) { putc('0', ctx); count++; }
-            else {
-                while (v > 0) { tmp[i++] = '0' + (char)(v % 10); v /= 10; }
-                while (i > 0) { putc(tmp[--i], ctx); count++; }
+            char num[32];
+            if (OwSuperUnicodeFormatU64(num, sizeof(num),
+                                        (unsigned long long)v)) {
+                count += kfmt_put_s(num, putc, ctx);
+            } else {
+                int i = 0;
+                char tmp[12];
+                if (v == 0) { putc('0', ctx); count++; }
+                else {
+                    while (v > 0) { tmp[i++] = '0' + (char)(v % 10); v /= 10; }
+                    while (i > 0) { putc(tmp[--i], ctx); count++; }
+                }
             }
             fmt++; continue;
         }
@@ -97,26 +118,38 @@ static int kfmt_out(void (*putc)(char, void*), void* ctx, const char* fmt, va_li
                 }
                 if (*fmt == 'u') {
                     uint64_t v = (uint64_t)va_arg(ap, unsigned long long);
-                    int i = 0;
-                    char tmp[21];
-                    if (v == 0) { putc('0', ctx); count++; }
-                    else {
-                        while (v > 0) { tmp[i++] = '0' + (char)(v % 10); v /= 10; }
-                        while (i > 0) { putc(tmp[--i], ctx); count++; }
+                    char num[32];
+                    if (OwSuperUnicodeFormatU64(num, sizeof(num),
+                                                (unsigned long long)v)) {
+                        count += kfmt_put_s(num, putc, ctx);
+                    } else {
+                        int i = 0;
+                        char tmp[21];
+                        if (v == 0) { putc('0', ctx); count++; }
+                        else {
+                            while (v > 0) { tmp[i++] = '0' + (char)(v % 10); v /= 10; }
+                            while (i > 0) { putc(tmp[--i], ctx); count++; }
+                        }
                     }
                     fmt++; continue;
                 }
                 if (*fmt == 'd') {
                     int64_t v = (int64_t)va_arg(ap, long long);
-                    int i = 0;
-                    char tmp[21];
-                    uint64_t uv;
-                    if (v < 0) { putc('-', ctx); count++; uv = (uint64_t)(-v); }
-                    else uv = (uint64_t)v;
-                    if (uv == 0) { putc('0', ctx); count++; }
-                    else {
-                        while (uv > 0) { tmp[i++] = '0' + (char)(uv % 10); uv /= 10; }
-                        while (i > 0) { putc(tmp[--i], ctx); count++; }
+                    char num[32];
+                    if (OwSuperUnicodeFormatI64(num, sizeof(num),
+                                                (long long)v)) {
+                        count += kfmt_put_s(num, putc, ctx);
+                    } else {
+                        int i = 0;
+                        char tmp[21];
+                        uint64_t uv;
+                        if (v < 0) { putc('-', ctx); count++; uv = (uint64_t)(-(v + 1)) + 1u; }
+                        else uv = (uint64_t)v;
+                        if (uv == 0) { putc('0', ctx); count++; }
+                        else {
+                            while (uv > 0) { tmp[i++] = '0' + (char)(uv % 10); uv /= 10; }
+                            while (i > 0) { putc(tmp[--i], ctx); count++; }
+                        }
                     }
                     fmt++; continue;
                 }
@@ -132,7 +165,8 @@ static int kfmt_out(void (*putc)(char, void*), void* ctx, const char* fmt, va_li
 static void uart_putc(char c, void* ctx) {
     const uint8_t byte = (uint8_t)c;
     (void)ctx;
-    (void)OwSuperUnicodeConsoleWrite(&c, 1u);
+    /* OwHalUartWriteChar is the single fan-out point: serial byte, VGA
+     * mirror, and the SuperUnicode console feed (see hal/htl.c). */
     OwHalUartWriteChar((char)byte);
 }
 

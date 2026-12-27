@@ -345,24 +345,62 @@ int ow_mmu_map_4k(uint64_t va, int user, int executable, int writable) {
     return ow_mmu_map_4k_in_root(root & ~(uint64_t)0xFFFULL, va, user, executable, writable);
 }
 
-/* Clone current TTBR0 root table (L1 in the current 39-bit/T0SZ=25 setup).
- * Gives a private root so 1GiB/2MiB splits for user mappings don't mutate the
- * shared boot map. Lower-level block entries are copied by value (identity map)
- * until split in the cloned root.
- * Returns physical address of new root, or 0 on failure. */
+static uint64_t s_a64_boot_root;
+
+/* Deep-copy one page-table page. */
+static uint64_t a64_clone_table_page(uint64_t src_phys) {
+    uint64_t dst_phys;
+    const uint64_t *src;
+    uint64_t *dst;
+    unsigned i;
+    if (src_phys == 0) return 0;
+    dst_phys = OwMemAllocPageTable();
+    if (dst_phys == 0) return 0;
+    src = (const uint64_t *)(uintptr_t)src_phys;
+    dst = (uint64_t *)(uintptr_t)dst_phys;
+    for (i = 0; i < 512; i++) dst[i] = src[i];
+    return dst_phys;
+}
+
+/* Clone boot TTBR0 root table with private lower-level tables.
+ * A new process must not share L2/L3 tables with boot/other processes,
+ * otherwise user mappings in one process overwrite another process's VAs. */
 uint64_t ow_mmu_clone_kernel_l0(void) {
     uint64_t new_phys;
-    uint64_t cur_ttbr0 = 0;
+    uint64_t src_root = 0;
     uint64_t *dst;
     const uint64_t *src;
     unsigned i;
     new_phys = OwMemAllocPageTable();
     if (new_phys == 0) return 0;
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cur_ttbr0));
-    cur_ttbr0 &= ~(uint64_t)0xFFFULL;
-    src = (const uint64_t *)(uintptr_t)cur_ttbr0;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(src_root));
+    src_root &= ~(uint64_t)0xFFFULL;
+    if (s_a64_boot_root == 0) s_a64_boot_root = src_root; /* first clone = boot template */
+    src_root = s_a64_boot_root;
+    src = (const uint64_t *)(uintptr_t)src_root;
     dst = (uint64_t *)(uintptr_t)new_phys;
-    for (i = 0; i < 512; i++) dst[i] = src[i];
+    for (i = 0; i < 512; i++) {
+        uint64_t e = src[i];
+        dst[i] = e;
+        if ((e & 0x3ull) == DESC_TYPE_TABLE) {
+            uint64_t l2_src = e & DESC_ADDR_MASK;
+            uint64_t l2_dst_phys = a64_clone_table_page(l2_src);
+            uint64_t *l2_dst;
+            unsigned j;
+            if (l2_dst_phys == 0) return 0;
+            l2_dst = (uint64_t *)(uintptr_t)l2_dst_phys;
+            for (j = 0; j < 512; j++) {
+                uint64_t e2 = l2_dst[j];
+                if ((e2 & 0x3ull) == DESC_TYPE_TABLE) {
+                    uint64_t l3_src = e2 & DESC_ADDR_MASK;
+                    uint64_t l3_dst_phys = a64_clone_table_page(l3_src);
+                    if (l3_dst_phys == 0) return 0;
+                    l2_dst[j] = (l3_dst_phys & DESC_ADDR_MASK) | (e2 & ~DESC_ADDR_MASK);
+                }
+            }
+            dst[i] = (l2_dst_phys & DESC_ADDR_MASK) | (e & ~DESC_ADDR_MASK);
+        }
+    }
     __asm__ volatile("dsb ishst" ::: "memory");
     return new_phys;
 }

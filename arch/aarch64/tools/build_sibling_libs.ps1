@@ -20,7 +20,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $freestanding = Join-Path $SrcRoot 'arch\aarch64\include\freestanding'
 $SU = Join-Path $SIB 'superunicode'
 $incs = @("-I$freestanding","-I$SrcRoot\inc","-I$SU\include","-I$SU\sust\include","-I$SU\sutf\include","-I$SU\suf\include","-I$SU\suf\include\suf","-I$SU\superunicode_extended\include","-I$SU\include\sust","-I$SU\include\sutf","-I$SIB\vip","-I$SIB\OpenWindows-Storage\common\include","-I$SIB\OpenWindows-Storage\owfs\include","-I$SIB\OpenWindows-Storage\usfs\include","-I$SrcRoot\build-cmake4\generated","-I$SrcRoot\build-generated\generated")
-$cflags = @('--target=aarch64-none-elf','-ffreestanding','-nostdlib','-std=c99','-O1','-mstrict-align')
+$cflags = @('--target=aarch64-none-elf','-ffreestanding','-nostdlib','-std=c99','-O1','-mstrict-align','-fno-stack-protector','-fno-pic','-fno-pie')
 
 function Get-CFiles([string]$p,[switch]$r){
   if(-not(Test-Path $p)){return @()}

@@ -1,9 +1,13 @@
 /* htl.c - Hardware Translation Layer (HAL) */
 #include "../inc/ow_hal.h"
+#include "../inc/ow_superunicode.h"
 #include "../inc/ow_io.h"
 #include "../inc/ow_mem.h"
 #include "../inc/ow_mmu.h"
 #include "../lib/kalloc.h"
+#include "../../superunicode/sutf/include/sutf8.h"
+#include "../../superunicode/include/suas/suas_sgw.h"
+#include "../../superunicode/include/suas/suas_sdf.h"
 
 /* ---- NX (No-Execute) support --------------------------------------------
  * EFER is a 64-bit model-specific register; NXE is bit 11.  While NXE is
@@ -237,6 +241,31 @@ static uint16_t g_vga_row = 0;
 static uint16_t g_vga_col = 0;
 static uint8_t  g_vga_attr   = 0x07U;    /* default: light gray on black */
 static uint8_t  g_vga_enabled = 1;
+static uint8_t  g_vga_carry[6];          /* partial SUTF sequence mirror state */
+static size_t   g_vga_carry_len;
+
+/* Line-buffered mirror state: one logical line of decoded codepoints
+ * (with the attribute in effect at each entry) is held until a control
+ * character, a full row, or an explicit flush ends the paragraph.
+ * Flushing resolves the line through SDF (SUAS-001) and writes cells in
+ * visual order, so RTL runs reorder on the VGA mirror too -- the mirror
+ * stays lossy in repertoire (glyphs > 0xFF still draw as '?'), but no
+ * longer lossy in direction. */
+typedef struct {
+    uint32_t cp;
+    uint8_t  attr;
+    uint8_t  cells;   /* VGA cells this entry occupies when flushed */
+    uint8_t  dir;     /* SDF dir_type in effect at push (mirror state)  */
+    uint8_t  lvl;     /* SDF isolate depth at push, clamped 1..7         */
+} vga_line_entry_t;
+static vga_line_entry_t g_vga_line[VGA_COLS];
+static size_t   g_vga_line_len;
+static uint32_t g_vga_line_cells;
+/* Mirror-local SDF state: SCP directional directives in the byte stream
+ * drive it (they occupy no VGA cell, exactly as on the SCTS plane), so
+ * each buffered entry records the explicit direction/depth in effect
+ * and flush-time paragraph resolution honors explicit isolates. */
+static suas_sdf_state_t g_vga_sdf;
 static uint64_t g_kernel_uptime_ms = 0;
 
 /* Program the VGA hardware text cursor so the blinking block tracks the
@@ -257,6 +286,10 @@ void OwHalVgaInitialize(void) {
     g_vga_col = 0;
     g_vga_attr = 0x07U;
     g_vga_enabled = 1;
+    g_vga_carry_len = 0;
+    g_vga_line_len = 0u;
+    g_vga_line_cells = 0u;
+    suas_sdf_init(&g_vga_sdf, SUAS_DIR_LTR);
     vga_update_cursor();
 }
 
@@ -274,9 +307,14 @@ static void vga_scroll(void) {
     vga_update_cursor();
 }
 
-void OwHalVgaWriteChar(char c) {
+static void vga_write_cell(uint8_t glyph, uint8_t attr);
+
+/* Raw single-byte VGA cell writer (ASCII/control semantics).  The SUTF
+ * mirror below feeds it completed codepoints; direct callers of
+ * OwHalVgaWriteChar go through the mirror so multibyte SUTF sequences
+ * from the UART path never spray stray bytes across cells. */
+static void vga_write_ascii(uint8_t c) {
     volatile uint16_t* mem = VGA_MEMORY;
-    uint32_t off;
 
     if (!g_vga_enabled) return;
 
@@ -307,15 +345,213 @@ void OwHalVgaWriteChar(char c) {
         break;
     }
 
+    vga_write_cell(c, g_vga_attr);
+}
+
+/* Raw single-cell writer with explicit attribute (line-flush path). */
+static void vga_write_cell(uint8_t glyph, uint8_t attr) {
+    volatile uint16_t* mem = VGA_MEMORY;
+    uint32_t off;
+
+    if (!g_vga_enabled) return;
     if (g_vga_col >= VGA_COLS) {
         g_vga_col = 0;
         g_vga_row++;
         if (g_vga_row >= VGA_ROWS) vga_scroll();
     }
     off = (uint32_t)g_vga_row * VGA_COLS + (uint32_t)g_vga_col;
-    mem[off] = (uint16_t)((uint16_t)(g_vga_attr << 8) | ((uint8_t)c));
+    mem[off] = (uint16_t)((uint16_t)(attr << 8) | glyph);
     g_vga_col++;
     vga_update_cursor();
+}
+
+/* Drop any unflushed line entries without writing them (direct screen
+ * writers such as the crash screen supersede the rolling mirror). */
+static void vga_line_discard(void) {
+    g_vga_line_len = 0u;
+    g_vga_line_cells = 0u;
+}
+
+/* Flush the buffered line as one SDF paragraph in visual order through
+ * the shared explicit-isolate resolver (façade): per-entry recorded
+ * direction/depth reconstructs the stream's embeddings; parity flips
+ * and mirroring are handled there and by suas_sdf_bidi_mirror here. */
+static void vga_line_flush(void) {
+    static uint32_t cps[VGA_COLS];
+    static uint8_t dirs[VGA_COLS];
+    static uint8_t depths[VGA_COLS];
+    static int visual[VGA_COLS];
+    static uint8_t mirrored[VGA_COLS];
+    static uint8_t removed[VGA_COLS];
+    size_t i;
+    size_t v;
+
+    if (g_vga_line_len == 0u) return;
+    if (!g_vga_enabled) {
+        vga_line_discard();
+        return;
+    }
+    for (i = 0u; i < g_vga_line_len; i++) {
+        cps[i] = g_vga_line[i].cp;
+        dirs[i] = g_vga_line[i].dir;
+        depths[i] = g_vga_line[i].lvl;
+    }
+    if (!OwSuperUnicodeResolveParagraphVisual(cps, dirs, depths,
+                                              g_vga_line_len, visual,
+                                              mirrored, removed)) {
+        for (i = 0u; i < g_vga_line_len; i++) {
+            visual[i] = (int)i;
+            mirrored[i] = 0u;
+            removed[i] = 0u;
+        }
+    }
+    for (v = 0u; v < g_vga_line_len; v++) {
+        int logical = visual[v];
+        const vga_line_entry_t *entry;
+        uint32_t cp;
+        size_t k;
+
+        if (logical < 0 || (size_t)logical >= g_vga_line_len ||
+            removed[logical] != 0u) {
+            continue;
+        }
+        entry = &g_vga_line[logical];
+        cp = entry->cp;
+        if (mirrored[logical] != 0u) {
+            uint32_t paired = cp;
+            int is_mirrored = 0;
+            suas_sdf_bidi_mirror(cp, &paired, &is_mirrored);
+            if (is_mirrored) cp = paired;
+        }
+        if (cp <= 0xFFu) {
+            vga_write_cell((uint8_t)cp, entry->attr);
+        } else {
+            for (k = 0u; k < (size_t)entry->cells; k++) {
+                vga_write_cell((uint8_t)'?', entry->attr);
+            }
+        }
+    }
+    vga_line_discard();
+}
+
+/* Buffer one decoded codepoint for the current line.  Flushes the
+ * paragraph first when the entry would overflow the row. */
+static void vga_line_push(uint32_t cp) {
+    uint8_t cells;
+
+    if (!g_vga_enabled) return;
+    if (cp <= 0xFFu) {
+        cells = 1u;
+    } else {
+        size_t wide = (size_t)suas_sgw_cells((sucs_ex_char_t)cp, false,
+                                             (const suas_sgw_options_t*)0);
+        cells = (uint8_t)(wide == 0u ? 1u : wide);
+    }
+    if (g_vga_line_len >= (size_t)VGA_COLS ||
+        (g_vga_line_len > 0u &&
+         (uint32_t)g_vga_col + g_vga_line_cells + (uint32_t)cells >
+             (uint32_t)VGA_COLS)) {
+        vga_line_flush();
+    }
+    {
+        int depth = suas_sdf_depth(&g_vga_sdf);
+        g_vga_line[g_vga_line_len].dir =
+            (uint8_t)(suas_sdf_current_dir(&g_vga_sdf) & 7u);
+        g_vga_line[g_vga_line_len].lvl =
+            (uint8_t)(depth < 1 ? 1 : (depth > 7 ? 7 : depth));
+    }
+    g_vga_line[g_vga_line_len].cp = cp;
+    g_vga_line[g_vga_line_len].attr = g_vga_attr;
+    g_vga_line[g_vga_line_len].cells = cells;
+    g_vga_line_len++;
+    g_vga_line_cells += (uint32_t)cells;
+}
+
+/* SUTF-aware VGA mirror (lossy L0 sink): the serial log carries exact
+ * SUTF bytes, but VGA text cells hold one byte glyph each.  Complete
+ * codepoints map to a cell when the VGA repertoire has the glyph
+ * (<= 0xFF), SCP directives occupy no cell, and anything wider renders
+ * as '?' per SGW grid cell.  Entries buffer per line so each paragraph
+ * is SDF-resolved and written in visual order (see vga_line_push).
+ * This is declared lossy presentation, never the conformant console --
+ * that is the SCTS plane + SUF renderer. */
+static size_t vga_sutf_expected(uint8_t lead) {
+    if (lead < 0x80u) return 1u;
+    if (lead < 0xC0u) return 0u;
+    if (lead < 0xE0u) return 2u;
+    if (lead < 0xF0u) return 3u;
+    if (lead < 0xF8u) return 4u;
+    if (lead < 0xFCu) return 5u;
+    if (lead < 0xFEu) return 6u;
+    return 0u;
+}
+
+static void vga_mirror_byte(uint8_t byte) {
+    size_t expected;
+    sucs_char_t cp;
+    size_t consumed;
+
+    if (byte < 0x80u) {
+        if (g_vga_carry_len != 0u) {
+            g_vga_carry_len = 0u;
+            vga_line_push((uint32_t)'?');
+        }
+        /* Line-structure controls end the paragraph first so the
+         * buffered text lands (in visual order) before the cursor
+         * action; everything else buffers as line content.  This
+         * keeps interactive producers (shell echo, '\b' redraws)
+         * visible: their control bytes flush before acting. */
+        switch (byte) {
+        case (uint8_t)'\r':
+        case (uint8_t)'\n':
+        case (uint8_t)'\b':
+        case (uint8_t)'\t':
+            vga_line_flush();
+            vga_write_ascii(byte);
+            return;
+        default:
+            vga_line_push((uint32_t)byte);
+            return;
+        }
+    }
+    g_vga_carry[g_vga_carry_len++] = byte;
+    expected = vga_sutf_expected(g_vga_carry[0]);
+    if (expected == 0u) {
+        g_vga_carry_len = 0u;
+        vga_line_push((uint32_t)'?');
+        return;
+    }
+    if (g_vga_carry_len < expected) return;
+    consumed = sutf8_decode_char(g_vga_carry, g_vga_carry_len, &cp);
+    g_vga_carry_len = 0u;
+    if (consumed == 0u || !sucs_is_valid(cp)) {
+        vga_line_push((uint32_t)'?');
+        return;
+    }
+    if (cp >= 0x00110000u && cp <= 0x0011FFFFu) {
+        /* SCP: no cell.  Directional framing directives still drive
+         * the mirror-local SDF state so later entries record the
+         * explicit isolate they were placed under. */
+        if (cp >= SUAS_SDF_DIR_BLOCK && cp <= SUAS_SDF_DIR_BLOCK + 0xFFu) {
+            suts32_framed_t framed;
+            size_t produced = 0u;
+            (void)suas_sdf_process_codepoint(&g_vga_sdf, cp, &framed,
+                                             &produced);
+        }
+        return;
+    }
+    vga_line_push((uint32_t)cp);
+}
+
+void OwHalVgaWriteChar(char c) {
+    vga_mirror_byte((uint8_t)c);
+}
+
+/* Flush the buffered mirror line (visual-order paragraph write).
+ * Interactive producers with no trailing newline (shell prompt and
+ * per-keystroke echo) call this to stay visible on the VGA mirror. */
+void OwHalVgaFlushLine(void) {
+    vga_line_flush();
 }
 
 void OwHalVgaSetAttr(uint8_t Attr) { g_vga_attr = Attr; }
@@ -327,6 +563,7 @@ void OwHalVgaSetEnabled(bool Enabled) { g_vga_enabled = Enabled ? 1 : 0; }
 void OwHalVgaClearAll(uint8_t Attr) {
     volatile uint16_t* mem = VGA_MEMORY;
     uint32_t i;
+    vga_line_discard();
     for (i = 0; i < VGA_COLS * VGA_ROWS; i++) mem[i] = (uint16_t)((uint16_t)(Attr << 8) | 0x20U);
     vga_update_cursor();
 }
@@ -339,6 +576,7 @@ void OwHalVgaDrawText(uint8_t Row, uint8_t Col, const char* Text, uint8_t Attr) 
     uint32_t x;
     if (!Text) return;
     if (Row >= VGA_ROWS || Col >= VGA_COLS) return;
+    vga_line_discard();
     off = (uint32_t)Row * VGA_COLS + (uint32_t)Col;
     for (x = 0; Text[x] != '\0' && (Col + x) < VGA_COLS; x++) {
         mem[off + x] = (uint16_t)((uint16_t)(Attr << 8) | (uint8_t)Text[x]);
@@ -446,6 +684,12 @@ void OwHalUartWriteChar(char c) {
     uart_wait_tx();
     ow_outb(OW_UART_COM1, (uint8_t)c);
     OwHalVgaWriteChar(c);
+    /* Single fan-out point for kernel text: every byte written through
+     * the HAL also enters the SuperUnicode console (SCTS plane behind
+     * stratum resolution + SCP styling + framebuffer flush).  kprintf
+     * and the UART_WRITE syscall rely on this instead of duplicating
+     * the feed at each call site. */
+    (void)OwSuperUnicodeConsoleWrite(&c, 1u);
 }
 
 /* Console writers share one UART.  Holding the caller's interrupt-enable state
@@ -504,6 +748,23 @@ void OwHalDelayMs(uint32_t ms) {
     g_kernel_uptime_ms += elapsed;
 }
 
+/* PC speaker beep via PIT channel 2 (SCTE BEL sink).  Channel 2 is the
+ * same timer OwHalDelayMs uses; the beep reprograms it and restores the
+ * speaker gate afterwards.  DelayMs re-arms channel 2 on every call. */
+void OwHalBeep(uint32_t FrequencyHz, uint32_t DurationMs) {
+    uint32_t divisor;
+
+    if (FrequencyHz == 0u) return;
+    divisor = 1193182u / FrequencyHz;
+    if (divisor == 0u) divisor = 1u;
+    if (divisor > 0xFFFFu) divisor = 0xFFFFu;
+    ow_outb(PIT_CMD_PORT, PIT_CMD_CH2);
+    ow_outb(PIT_DATA_CH2, (uint8_t)(divisor & 0xFFU));
+    ow_outb(PIT_DATA_CH2, (uint8_t)(divisor >> 8));
+    ow_outb(0x61U, (uint8_t)(ow_inb(0x61U) | 0x03U));
+    if (DurationMs != 0u) OwHalDelayMs(DurationMs);
+    ow_outb(0x61U, (uint8_t)(ow_inb(0x61U) & 0xFCU));
+}
 
 bool OwHalUartCanRead(void) {
     if (!g_uart_input_ok) return false;

@@ -1321,7 +1321,7 @@ static void check_bytes_v(const char *what, uint32_t index, const uint8_t *got,
  * cases worth testing are not "the right bytes" but one field changed from the
  * right bytes: a magic off by a bit, a manifest_size that disagrees with
  * block_size, a tag repeated, a tag moved below its predecessor, an overlong
- * UTF-8 sequence.  A corpus of valid blocks exercises none of those.
+ * SUTF sequence.  A corpus of valid blocks exercises none of those.
  *
  * Each case breaks exactly one thing, so a failure names the rule it broke, and
  * each expects a specific status rather than merely "not OK" -- otherwise a
@@ -2044,14 +2044,14 @@ static void test_cis_format(void) {
                           0x0F00u, opaque, 4u, OW_CIS_FORMAT_OK);
     }
     {
-      static const uint8_t bad_utf8[3] = {0xFFu, 0xFFu, 0xFFu};
-      cis_check_extra_tlv("invalid UTF-8 inside an unknown tag's value",
-                          &manifest, 0x0F00u, bad_utf8, 3u,
+      static const uint8_t bad_sutf[3] = {0xFFu, 0xFFu, 0xFFu};
+      cis_check_extra_tlv("invalid SUTF inside an unknown tag's value",
+                          &manifest, 0x0F00u, bad_sutf, 3u,
                           OW_CIS_FORMAT_OK);
     }
   }
 
-  /* ---- UTF-8 in text tags ---------------------------------------------- */
+  /* ---- SUTF in text tags ---------------------------------------------- */
   {
     static const uint8_t overlong2[3] = {0xC1u, 0x81u, 0x42u};
     static const uint8_t overlong3[3] = {0xE0u, 0x80u, 0x41u};
@@ -2062,7 +2062,7 @@ static void test_cis_format(void) {
     static const uint8_t truncated[2] = {0xE2u, 0x82u};
     static const uint8_t bad_cont[3] = {0xE2u, 0x82u, 0x41u};
     /* U+00E9, U+20AC, U+1F600: the boundaries a validator has to get right for
-     * the rule above to be a UTF-8 rule and not "reject everything above
+     * the rule above to be a SUTF rule and not "reject everything above
      * ASCII". */
     static const uint8_t valid[9] = {0xC3u, 0xA9u,              /* e-acute */
                                      0xE2u, 0x82u, 0xACu,       /* euro    */
@@ -2092,7 +2092,7 @@ static void test_cis_format(void) {
     cis_check_extra_tlv("a bad continuation byte", &manifest,
                         OW_CIS_TAG_BUILD_ID, bad_cont, 3u,
                         OW_CIS_FORMAT_VALUE_NOT_SUTF);
-    cis_check_extra_tlv("valid multi-byte UTF-8", &manifest,
+    cis_check_extra_tlv("valid multi-byte SUTF", &manifest,
                         OW_CIS_TAG_BUILD_ID, valid, 9u, OW_CIS_FORMAT_OK);
   }
 
@@ -2161,7 +2161,7 @@ static void test_cis_format(void) {
     }
   }
 
-  /* ---- the UTF-8 validator, driven directly --------------------------- */
+  /* ---- the SUTF validator, driven directly --------------------------- */
   /* Reachable directly because a validator that can only be exercised through a
    * full parse cannot be handed a case the surrounding lengths would reject
    * first. */
@@ -2213,11 +2213,11 @@ static void test_cis_format(void) {
         ++g_passed;
       } else {
         ++g_failures;
-        printf("[FAIL] UTF-8 %s: got %s, want %s\n", cases[i].label,
+        printf("[FAIL] SUTF %s: got %s, want %s\n", cases[i].label,
                got ? "true" : "false", cases[i].want ? "true" : "false");
       }
     }
-    printf("[PASS] %u UTF-8 cases\n", (unsigned)n);
+    printf("[PASS] %u SUTF cases\n", (unsigned)n);
   }
 
   /* ---- the NUL helper, driven directly -------------------------------- */

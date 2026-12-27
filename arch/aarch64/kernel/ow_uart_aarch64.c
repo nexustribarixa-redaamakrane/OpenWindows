@@ -57,3 +57,7 @@ void ow_uart_puts(const char *s) {
 /* ---- HAL glue: lib/kprintf.c calls OwHalUartWriteChar/String ------------- */
 void OwHalUartWriteChar(char c) { ow_uart_putc(c); }
 void OwHalUartWriteString(const char *s) { ow_uart_puts(s); }
+
+/* No PS/2 keyboard on QEMU virt AArch64 bring-up; keep shell polling safe. */
+int OwHalKbdCanRead(void) { return 0; }
+char OwHalKbdReadChar(void) { return 0; }

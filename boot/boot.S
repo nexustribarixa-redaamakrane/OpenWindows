@@ -8,13 +8,17 @@
 
 _start:
     .long 0x1BADB002              # magic
-    .long 0x00010003              # flags: align | mem_info | a.out kludge
-    .long -(0x1BADB002 + 0x00010003)
+    .long 0x00010007              # flags: align | mem_info | video_mode | a.out kludge
+    .long -(0x1BADB002 + 0x00010007)
     .long 0x100000                # header_addr
     .long 0x100000                # load_addr
     .long _end_of_file            # load_end_addr
     .long _end_of_bss             # bss_end_addr
     .long _entry                  # entry_addr
+    .long 0                       # mode_type: linear graphics (direct RGB)
+    .long 800                     # width
+    .long 600                     # height
+    .long 32                      # depth
 
 .code32
 .global _entry

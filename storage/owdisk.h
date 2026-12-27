@@ -69,6 +69,7 @@ OW_STATUS OwFsOwfsFormat(const uint8_t* label, uint32_t label_len);
 OW_STATUS OwFsOwfsMount(void);
 OW_STATUS OwFsOwfsUnmount(void);
 OW_STATUS OwFsOwfsMkdir(const char* name, uint32_t* out_inode);
+OW_STATUS OwFsOwfsMkdirPath(const char* path, uint32_t* out_inode);
 OW_STATUS OwFsOwfsCreate(const char* name, uint32_t* out_inode);
 OW_STATUS OwFsOwfsDelete(const char* name);
 
@@ -82,6 +83,11 @@ OW_STATUS OwFsOwfsLookupIn(uint32_t ParentInode, const char* Name,
                            uint32_t* OutInode, bool* OutIsDir);
 OW_STATUS OwFsOwfsGetParent(uint32_t Inode, uint32_t* OutParent);
 OW_STATUS OwFsOwfsListIn(uint32_t Inode, uint32_t* OutCount);
+/* Filtered listing (shell `find`): SUSCIL-regex match over entry names,
+ * printed in the same SUSICL collation order; OutCount (when non-NULL)
+ * receives the number of matching entries printed. */
+OW_STATUS OwFsOwfsListFiltered(uint32_t Inode, const uint8_t* Pattern,
+                               uint32_t PatternLength, uint32_t* OutCount);
 
 /* Create a file that is owned by the superuser (UID/GID 0) with an explicit
  * 9-bit mode and OWFS_SEC_* flag byte, then write `len` bytes of it.  Unlike

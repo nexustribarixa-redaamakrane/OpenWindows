@@ -51,7 +51,7 @@ SECTIONS
     } :data
 
     . = ALIGN(16);
-    . += 0x10000;            /* 64 KiB boot stack */
+    . += 0x40000;            /* 256 KiB boot stack (AArch64 bring-up: avoids kprintf/SCTE stack pressure) */
     __stack_top = .;
 
     __image_end = .;

@@ -11,6 +11,7 @@
 #include "../inc/ow_ps.h"
 #include "../inc/ow_sync.h"
 #include "../inc/ow_syscall.h"
+#include "../inc/ow_superunicode.h"
 #include "../inc/ow_vfs.h"
 #include "../kapi/ow_skto_name.h"
 #include "../storage/owdisk.h"
@@ -153,6 +154,29 @@ static bool syscall_user_range(OW_PROCESS_OBJECT *Proc, uint64_t Va,
     if (!OwMemFindVad(Proc->VadRoot, Page))
       return false;
   }
+  return true;
+}
+
+/* Copy a bounded caller buffer through the kernel.  Ring 3 buffers are
+ * proven against the caller's VAD tree first (syscall_user_range);
+ * in-kernel wrappers (depth > 0) pass kernel-owned storage. */
+static bool syscall_copy_in(OW_PROCESS_OBJECT *proc, uint64_t va,
+                            uint32_t len, uint8_t *dst) {
+  if (len == 0u)
+    return true;
+  if (g_kernel_call_depth == 0u && !syscall_user_range(proc, va, len))
+    return false;
+  ow_memcpy(dst, (const void *)(uintptr_t)va, len);
+  return true;
+}
+
+static bool syscall_copy_out(OW_PROCESS_OBJECT *proc, uint64_t va,
+                             uint32_t len, const uint8_t *src) {
+  if (len == 0u)
+    return true;
+  if (g_kernel_call_depth == 0u && !syscall_user_range(proc, va, len))
+    return false;
+  ow_memcpy((void *)(uintptr_t)va, src, len);
   return true;
 }
 
@@ -608,11 +632,40 @@ int64_t OwSyscallDispatch(uint32_t SyscallId, uint64_t P1, uint64_t P2,
   case OW_SYS_SYNC_RELEASE_MUTEX:
     return (int64_t)KeReleaseMutex((OW_DISPATCHER_OBJECT *)(uintptr_t)P1);
   case OW_SYS_UART_WRITE: {
-    /* Ring-3 so far the only way to talk to the debug console. */
-    const char *s = (const char *)P1;
+    /* Ring-3 console text.  The string is copied through a kernel buffer
+     * with per-byte containment (Ring 3) or as kernel-owned storage
+     * (OwApi wrappers), so an unbounded or escaping user pointer can
+     * never drive the UART loop; the copy then goes through the HAL
+     * fan-out into the SuperUnicode console like all kernel text. */
+    const char *s = (const char *)(uintptr_t)P1;
+    char buf[512];
+    uint32_t len = 0u;
+
     if (!s)
       return -1;
-    OwHalUartWriteString(s);
+    if (g_kernel_call_depth == 0u) {
+      OW_PROCESS_OBJECT *proc = syscall_current_process();
+      if (!proc)
+        return -1;
+      while (len < (uint32_t)sizeof(buf)) {
+        char c;
+        if (!syscall_user_range(proc, (uint64_t)(uintptr_t)(s + len), 1u))
+          return -1;
+        c = s[len];
+        if (c == '\0')
+          break;
+        buf[len++] = c;
+      }
+    } else {
+      while (len < (uint32_t)sizeof(buf) && s[len] != '\0') {
+        buf[len] = s[len];
+        len++;
+      }
+    }
+    if (len >= (uint32_t)sizeof(buf))
+      return -1; /* unterminated within the bound: refuse, never truncate */
+    buf[len] = '\0';
+    OwHalUartWriteString(buf);
     return 1;
   }
   case OW_SYS_PS_SLEEP:
@@ -652,6 +705,233 @@ int64_t OwSyscallDispatch(uint32_t SyscallId, uint64_t P1, uint64_t P2,
     if (spawned == NULL)
       return -1;
     return (int64_t)(uint32_t)spawned->ProcessId;
+  }
+  case OW_SYS_SU_TEXT_INFO: {
+    /* SUSICL userspace text query: SUCS codepoint -> effective cp, SGW
+     * width, SUVMP state, and baseline name at the current stratum.
+     * Ring 3 buffers are proven against the caller's VAD tree before a
+     * byte is written; kernel wrappers (depth > 0) pass kernel storage. */
+    uint8_t info[512];
+    OW_SU_TEXT_INFO *header = (OW_SU_TEXT_INFO *)info;
+    uint32_t effective = 0u;
+    uint32_t width = 0u;
+    uint32_t state = 0u;
+    size_t name_length = 0u;
+    uint32_t needed;
+    uint32_t copy_length;
+
+    if (P2 == 0u || P3 < (uint64_t)sizeof(OW_SU_TEXT_INFO))
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    if (g_kernel_call_depth == 0u) {
+      OW_PROCESS_OBJECT *proc = syscall_current_process();
+      if (!proc || !syscall_user_range(proc, P2, P3))
+        return (int64_t)OW_SYS_VFS_EFAULT;
+    }
+    if (!OwSuperUnicodeCpTextInfo((uint32_t)P1, &effective, &width, &state,
+                                  (char *)info + sizeof(*header),
+                                  sizeof(info) - sizeof(*header),
+                                  &name_length))
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    header->EffectiveCp = effective;
+    header->Width = width;
+    header->State = state;
+    header->NameLength = (uint32_t)name_length;
+    needed = (uint32_t)sizeof(*header) + (uint32_t)name_length;
+    copy_length = needed < (uint32_t)P3 ? needed : (uint32_t)P3;
+    if (copy_length > (uint32_t)sizeof(info))
+      copy_length = (uint32_t)sizeof(info);
+    ow_memcpy((void *)(uintptr_t)P2, info, copy_length);
+    return (int64_t)needed;
+  }
+  case OW_SYS_SU_TEXT_BUFFER: {
+    /* SUSCIL buffer operations (normalize/collate/named sequence/
+     * regex/set membership/domain label) over bounded SUTF strings.
+     * Static kernel buffers follow the KDB bridge precedent: dispatch
+     * is single-CPU and never re-entered from inside a handler. */
+    OW_SU_TEXT_BUFFER_CALL call;
+    OW_PROCESS_OBJECT *proc = syscall_current_process();
+    static uint8_t in_a[1024];
+    static uint8_t in_b[1024];
+    static uint8_t out_tmp[1024];
+    size_t produced = 0u;
+    bool flag = false;
+    bool have_output = false;
+
+    if (P1 == 0u)
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    if (g_kernel_call_depth == 0u &&
+        (!proc || !syscall_user_range(proc, P1, sizeof(call))))
+      return (int64_t)OW_SYS_VFS_EFAULT;
+    ow_memcpy(&call, (const void *)(uintptr_t)P1, sizeof(call));
+    if (call.Reserved != 0u || call.InALen > sizeof(in_a) ||
+        call.InBLen > sizeof(in_b) || call.OutCap > sizeof(out_tmp))
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    if ((call.InALen != 0u && call.InA == 0u) ||
+        (call.InBLen != 0u && call.InB == 0u) ||
+        (call.OutCap != 0u && call.Out == 0u))
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    if (!syscall_copy_in(proc, call.InA, call.InALen, in_a) ||
+        !syscall_copy_in(proc, call.InB, call.InBLen, in_b))
+      return (int64_t)OW_SYS_VFS_EFAULT;
+
+    switch (call.Op) {
+    case OW_SU_TEXT_OP_NORMALIZE:
+      if (!OwSuperUnicodeNormalizeSutfC(in_a, call.InALen, out_tmp,
+                                        sizeof(out_tmp), &produced))
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      have_output = true;
+      break;
+    case OW_SU_TEXT_OP_COLLATE:
+      call.Result = (int64_t)OwSuperUnicodeCollateCompare(
+          in_a, call.InALen, in_b, call.InBLen);
+      break;
+    case OW_SU_TEXT_OP_NAMEDSEQ: {
+      char name[65];
+      uint32_t i;
+      if (call.InALen >= sizeof(name))
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      for (i = 0u; i < call.InALen; i++)
+        name[i] = (char)in_a[i];
+      name[call.InALen] = '\0';
+      if (!OwSuperUnicodeResolveNamedSequence(name, out_tmp,
+                                              sizeof(out_tmp), &produced))
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      have_output = true;
+      break;
+    }
+    case OW_SU_TEXT_OP_REGEX:
+      if (!OwSuperUnicodeRegexTest(in_a, call.InALen, in_b, call.InBLen,
+                                   &flag))
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      call.Result = flag ? 1 : 0;
+      break;
+    case OW_SU_TEXT_OP_SETMATCH: {
+      uint32_t set_id = 0u;
+      uint32_t i;
+      bool any_digit = false;
+      if (call.InALen == 0u)
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      for (i = 0u; i < call.InALen; i++) {
+        if (in_a[i] < (uint8_t)'0' || in_a[i] > (uint8_t)'9')
+          return (int64_t)OW_SYS_VFS_EINVAL;
+        any_digit = true;
+        set_id = set_id * 10u + (uint32_t)(in_a[i] - (uint8_t)'0');
+      }
+      if (!any_digit ||
+          !OwSuperUnicodeSetContainsText(set_id, in_b, call.InBLen, &flag))
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      call.Result = flag ? 1 : 0;
+      break;
+    }
+    case OW_SU_TEXT_OP_DOMAINLABEL:
+      call.Result = OwSuperUnicodeValidDomainLabel(in_a, call.InALen) ? 1 : 0;
+      break;
+    default:
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    }
+
+    if (have_output) {
+      uint32_t copy_length = call.OutCap;
+      call.OutLen = (uint32_t)produced;
+      if (copy_length > produced)
+        copy_length = (uint32_t)produced;
+      if (!syscall_copy_out(proc, call.Out, copy_length, out_tmp))
+        return (int64_t)OW_SYS_VFS_EFAULT;
+    }
+    if (!syscall_copy_out(proc, P1, (uint32_t)sizeof(call),
+                          (const uint8_t *)&call))
+      return (int64_t)OW_SYS_VFS_EFAULT;
+    return 0;
+  }
+  case OW_SYS_SU_OKTP: {
+    /* OKTP KT-level evidence for userspace (SUTR-014): matrix/gap/gate
+     * counts plus per-level met mask and the profile version string. */
+    uint8_t info[256];
+    OW_SU_OKTP_INFO *header = (OW_SU_OKTP_INFO *)info;
+    const char *version = OwSuperUnicodeOkTpVersion();
+    uint32_t version_length = 0u;
+    uint32_t needed;
+    uint32_t copy_length;
+    uint32_t level;
+
+    if (P1 == 0u || P2 < (uint64_t)sizeof(OW_SU_OKTP_INFO))
+      return (int64_t)OW_SYS_VFS_EINVAL;
+    if (g_kernel_call_depth == 0u) {
+      OW_PROCESS_OBJECT *proc = syscall_current_process();
+      if (!proc || !syscall_user_range(proc, P1, P2))
+        return (int64_t)OW_SYS_VFS_EFAULT;
+    }
+    if (version) {
+      while (version[version_length] != '\0') {
+        version_length++;
+      }
+    }
+    version_length += 1u; /* include the NUL */
+    header->MatrixCount = (uint32_t)OwSuperUnicodeOkTpMatrixCount();
+    header->GapCount = (uint32_t)OwSuperUnicodeOkTpGapCount();
+    header->GateCount = (uint32_t)OwSuperUnicodeOkTpGateCount();
+    header->LevelMetMask = 0u;
+    for (level = 0u; level < 3u; level++) {
+      if (OwSuperUnicodeOkTpLevelMet((oktp_level_id_t)level)) {
+        header->LevelMetMask |= (1u << level);
+      }
+    }
+    header->VersionLength = version_length;
+    if (version) {
+      uint32_t room = (uint32_t)sizeof(info) - (uint32_t)sizeof(*header);
+      uint32_t take = version_length < room ? version_length : room;
+      uint32_t i;
+      for (i = 0u; i + 1u < take; i++) {
+        info[sizeof(*header) + i] = (uint8_t)version[i];
+      }
+      if (take > 0u) {
+        info[sizeof(*header) + take - 1u] = 0u;
+      }
+    }
+    needed = (uint32_t)sizeof(*header) + version_length;
+    copy_length = needed < (uint32_t)P2 ? needed : (uint32_t)P2;
+    if (copy_length > (uint32_t)sizeof(info))
+      copy_length = (uint32_t)sizeof(info);
+    ow_memcpy((void *)(uintptr_t)P1, info, copy_length);
+    return (int64_t)needed;
+  }
+  case OW_SYS_SU_LOCALE: {
+    /* Userspace locale service (SUTS-015): get/set the kernel SLDF
+     * locale tag through a bounded copy, never a raw pointer. */
+    OW_PROCESS_OBJECT *proc = syscall_current_process();
+    if (P1 == (uint64_t)OW_SU_LOCALE_GET) {
+      const char *tag = OwSuperUnicodeGetLocale();
+      uint32_t needed = 0u;
+      uint32_t copy_length;
+      char buf[64];
+      uint32_t i;
+      if (P2 == 0u || P3 == 0u)
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      if (g_kernel_call_depth == 0u &&
+          (!proc || !syscall_user_range(proc, P2, P3)))
+        return (int64_t)OW_SYS_VFS_EFAULT;
+      for (i = 0u; i < sizeof(buf) - 1u && tag[i] != '\0'; i++) {
+        buf[i] = tag[i];
+      }
+      buf[i] = '\0';
+      needed = i + 1u;
+      copy_length = needed < (uint32_t)P3 ? needed : (uint32_t)P3;
+      ow_memcpy((void *)(uintptr_t)P2, buf, copy_length);
+      return (int64_t)needed;
+    }
+    if (P1 == (uint64_t)OW_SU_LOCALE_SET) {
+      char tag[64];
+      if (P2 == 0u || P3 == 0u || P3 >= sizeof(tag))
+        return (int64_t)OW_SYS_VFS_EINVAL;
+      if (g_kernel_call_depth == 0u &&
+          (!proc || !syscall_user_range(proc, P2, P3)))
+        return (int64_t)OW_SYS_VFS_EFAULT;
+      if (!syscall_copy_in(proc, P2, (uint32_t)P3, (uint8_t *)tag))
+        return (int64_t)OW_SYS_VFS_EFAULT;
+      tag[P3] = '\0';
+      return OwSuperUnicodeSetLocale(tag) ? 0 : (int64_t)OW_SYS_VFS_EINVAL;
+    }
+    return (int64_t)OW_SYS_VFS_EINVAL;
   }
   case OW_SYS_KDB_BRIDGE: {
     OW_SYS_KDB_BRIDGE_CALL call;
@@ -757,6 +1037,69 @@ uint32_t OwApiReadFile(const char *Path, uint8_t *Buffer, uint32_t MaxSize) {
 uint64_t OwApiAlpcCreatePort(const char *Name, bool IsServer) {
   return (uint64_t)syscall_call_kernel(
       OW_SYS_ALPC_CREATE, (uint64_t)(uintptr_t)Name, (uint64_t)IsServer, 0);
+}
+
+OW_STATUS OwApiSuTextBuffer(OW_SU_TEXT_BUFFER_CALL *Call) {
+  int64_t r;
+  if (!Call)
+    return OW_ERR_INVALID_PARAM;
+  r = syscall_call_kernel(OW_SYS_SU_TEXT_BUFFER,
+                          (uint64_t)(uintptr_t)Call, 0, 0);
+  if (r == 0)
+    return OW_SUCCESS;
+  return r == (int64_t)OW_SYS_VFS_EFAULT ? OW_ERR_IO : OW_ERR_INVALID_PARAM;
+}
+
+OW_STATUS OwApiSuTextInfo(uint32_t Cp, uint8_t *Out, uint32_t Cap,
+                          uint32_t *OutNeeded) {
+  int64_t r = syscall_call_kernel(OW_SYS_SU_TEXT_INFO, (uint64_t)Cp,
+                                  (uint64_t)(uintptr_t)Out, (uint64_t)Cap);
+  if (r < 0) {
+    return r == (int64_t)OW_SYS_VFS_EFAULT ? OW_ERR_IO
+                                           : OW_ERR_INVALID_PARAM;
+  }
+  if (OutNeeded)
+    *OutNeeded = (uint32_t)r;
+  return OW_SUCCESS;
+}
+
+OW_STATUS OwApiSuOkTp(uint8_t *Out, uint32_t Cap, uint32_t *OutNeeded) {
+  int64_t r = syscall_call_kernel(OW_SYS_SU_OKTP, (uint64_t)(uintptr_t)Out,
+                                  (uint64_t)Cap, 0);
+  if (r < 0) {
+    return r == (int64_t)OW_SYS_VFS_EFAULT ? OW_ERR_IO
+                                           : OW_ERR_INVALID_PARAM;
+  }
+  if (OutNeeded)
+    *OutNeeded = (uint32_t)r;
+  return OW_SUCCESS;
+}
+
+OW_STATUS OwApiSuLocaleGet(char *Out, uint32_t Cap, uint32_t *OutNeeded) {
+  int64_t r;
+  if (!Out || Cap == 0u)
+    return OW_ERR_INVALID_PARAM;
+  r = syscall_call_kernel(OW_SYS_SU_LOCALE, (uint64_t)OW_SU_LOCALE_GET,
+                          (uint64_t)(uintptr_t)Out, (uint64_t)Cap);
+  if (r < 0) {
+    return r == (int64_t)OW_SYS_VFS_EFAULT ? OW_ERR_IO
+                                           : OW_ERR_INVALID_PARAM;
+  }
+  if (OutNeeded)
+    *OutNeeded = (uint32_t)r;
+  return OW_SUCCESS;
+}
+
+OW_STATUS OwApiSuLocaleSet(const char *Tag) {
+  int64_t r;
+  uint32_t len = 0u;
+  if (!Tag)
+    return OW_ERR_INVALID_PARAM;
+  while (Tag[len] != '\0')
+    len++;
+  r = syscall_call_kernel(OW_SYS_SU_LOCALE, (uint64_t)OW_SU_LOCALE_SET,
+                          (uint64_t)(uintptr_t)Tag, (uint64_t)len);
+  return r == 0 ? OW_SUCCESS : OW_ERR_INVALID_PARAM;
 }
 
 OW_STATUS OwApiAlpcSend(uint64_t PortHandle, const void *Data, uint32_t Size) {

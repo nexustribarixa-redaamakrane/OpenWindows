@@ -8,10 +8,21 @@
 
 static void prompt(void){ owsh_puts("OWSH> "); }
 
-static void cmd_help(void){
+static void cmd_help(int argc, char** argv){
+    const char* name = (argc > 1) ? argv[1] : (const char*)0;
+    if(name && owsh_ieq(name,"-Name") && argc > 2) name = argv[2];
+    if(name){
+        const char* c = owsh_canonical(name);
+        owsh_puts("Name: "); owsh_puts(c); owsh_puts("\n");
+        if(owsh_ieq(c,"Start-Process")) owsh_puts("Syntax: Start-Process -FilePath <owx>\n");
+        else if(owsh_ieq(c,"Write-Output")) owsh_puts("Syntax: Write-Output <text>\n");
+        else if(owsh_ieq(c,"Get-Content")) owsh_puts("Syntax: Get-Content -Path <name>\n");
+        else { owsh_puts("Syntax: "); owsh_puts(c); owsh_puts("\n"); }
+        return;
+    }
     owsh_puts("OWSH - PowerShell-styled OpenWindows shell\n");
     owsh_puts("Commands (Verb-Noun + aliases):\n");
-    owsh_puts("  Get-Help (help,?)            Show help\n");
+    owsh_puts("  Get-Help (help,?)            Show help / Get-Help -Name <cmd>\n");
     owsh_puts("  Get-Command (gcm)            List commands\n");
     owsh_puts("  Get-Alias (gal,alias)        List aliases\n");
     owsh_puts("  Get-Location (pwd,gl)        Show location\n");
@@ -27,8 +38,13 @@ static void cmd_help(void){
 }
 
 static void cmd_get_command(void){
-    const char* cmds[] = {"Get-Help","Get-Command","Get-Alias","Get-Location","Get-ChildItem","Get-Content","Get-Process","Get-SystemInfo","Get-Version","Write-Output","Start-Process","Clear-Host","Exit-Shell",0};
-    int i; for(i=0;cmds[i];i++){ owsh_puts(cmds[i]); owsh_puts("\n"); }
+    static const char* cmds[] = {"Get-Help","Get-Command","Get-Alias","Get-Location","Get-ChildItem","Get-Content","Get-Process","Get-SystemInfo","Get-Version","Write-Output","Start-Process","Clear-Host","Exit-Shell",0};
+    int i;
+    owsh_puts("Name\n----\n");
+    for(i=0;cmds[i];i++){
+        owsh_puts(cmds[i]);
+        owsh_puts("\n");
+    }
 }
 static void cmd_alias(void){
     owsh_puts("Alias      Name\n-----      ----\n");
@@ -68,7 +84,7 @@ static void cmd_echo(int argc, char** argv){
 
 static void dispatch(int argc,char** argv){
     const char* cmd = owsh_canonical(argv[0]);
-    if(owsh_ieq(cmd,"Get-Help")) { cmd_help(); return; }
+    if(owsh_ieq(cmd,"Get-Help")) { cmd_help(argc,argv); return; }
     if(owsh_ieq(cmd,"Get-Command")) { cmd_get_command(); return; }
     if(owsh_ieq(cmd,"Get-Alias")) { cmd_alias(); return; }
     if(owsh_ieq(cmd,"Clear-Host")) { owsh_puts("\x1b[2J\x1b[H"); return; }
@@ -76,7 +92,12 @@ static void dispatch(int argc,char** argv){
     if(owsh_ieq(cmd,"Get-Location")) { owsh_puts("Path\n----\n/\n"); return; }
     if(owsh_ieq(cmd,"Get-ChildItem")) { cmd_ls(); return; }
     if(owsh_ieq(cmd,"Get-Content")) { cmd_cat(argc,argv); return; }
-    if(owsh_ieq(cmd,"Get-Process")) { owsh_puts("Id ProcessName\n-- -----------\n"); owsh_puts("?  (process listing not wired in minimal native shell)\n"); return; }
+    if(owsh_ieq(cmd,"Get-Process")) {
+        owsh_puts("Id ProcessName\n-- -----------\n");
+        owsh_puts("0  owsh (current) pid="); owsh_put_i64(ow_gate_getpid()); owsh_puts("\n");
+        owsh_puts("(full process enumeration not wired yet)\n");
+        return;
+    }
     if(owsh_ieq(cmd,"Get-SystemInfo")) { cmd_sysinfo(); return; }
     if(owsh_ieq(cmd,"Write-Output")) { cmd_echo(argc,argv); return; }
     if(owsh_ieq(cmd,"Start-Process")) { cmd_run(argc,argv); return; }

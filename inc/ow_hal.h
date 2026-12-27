@@ -58,6 +58,7 @@ htl_device_t* OwHalGetSecureDisk(void);
 
 void         OwHalVgaInitialize(void);
 void         OwHalVgaWriteChar(char c);
+void         OwHalVgaFlushLine(void);
 void         OwHalVgaSetAttr(uint8_t Attr);
 void         OwHalVgaSetEnabled(bool Enabled);
 void         OwHalVgaClearAll(uint8_t Attr);
@@ -73,10 +74,36 @@ bool         OwHalGetAutoReboot(void);
 void         OwHalSetKdump(bool Enable);
 bool         OwHalGetKdump(void);
 void         OwHalDelayMs(uint32_t ms);
+void         OwHalBeep(uint32_t FrequencyHz, uint32_t DurationMs);
 uint64_t     OwHalUptimeMs(void);
 bool         OwHalKbdInitialize(void);
 bool         OwHalKbdCanRead(void);
 char         OwHalKbdReadChar(void);
+
+/* Keyboard events for the SUAS-019 (STIM) text input model.  The HAL reports
+ * physical key identity only; the keycode -> SUCS codepoint resolution is
+ * SuperUnicode's job (see lib/ow_superunicode.c STIM layout).  Modifier and
+ * action values mirror STIM_MOD_* / stim_action_t so the shell can forward
+ * an event without translation.  Extended (E0-prefixed) keys carry the
+ * 0x8000 flag in keycode. */
+#define OW_KBD_MOD_SHIFT    0x0001u
+#define OW_KBD_MOD_CTRL     0x0002u
+#define OW_KBD_MOD_CAPS     0x0010u
+#define OW_KBD_MOD_ALTGR    0x0040u
+#define OW_KBD_ACT_PRESS    0u
+#define OW_KBD_ACT_RELEASE  1u
+#define OW_KBD_ACT_REPEAT   2u
+typedef struct _OW_KBD_EVENT {
+    uint32_t keycode;    /* PS/2 set-1 make code (| 0x8000 when extended) */
+    uint16_t modifiers;  /* OW_KBD_MOD_* snapshot at the event            */
+    uint8_t  action;     /* OW_KBD_ACT_*                                  */
+} OW_KBD_EVENT;
+bool         OwHalKbdReadEvent(OW_KBD_EVENT* Out);
+
+/* Scancode set-1 tables.  These are the single source for the STIM layout
+ * built in lib/ow_superunicode.c; OwHalKbdReadChar uses them too. */
+extern const char OwHalKbdPlain[128];
+extern const char OwHalKbdShift[128];
 void         OwHalIdtInit(uint16_t KernelCodeSelector);
 void         OwHalBootPaceMs(uint32_t ms);
 

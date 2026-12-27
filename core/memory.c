@@ -137,6 +137,17 @@ OW_STATUS OwMemInitialize(void) {
  * upper figure: total RAM = 1 MiB + mem_upper.  The identity map established by
  * the bootstrap still covers the info block at this point, so the raw pointer
  * is readable.  Nothing here allocates, so it is safe before OwMemInitialize. */
+/* Multiboot1 framebuffer fields (flags bit 12), after the VBE block:
+ * addr u64 @88, pitch u32 @96, width u32 @100, height u32 @104, bpp u8
+ * @108, type u8 @109.  Only type 1 (direct RGB) is a linear framebuffer
+ * the SCTS renderer can bind; text/indexed modes keep the VGA mirror. */
+static uint64_t s_BootFbAddr;
+static uint32_t s_BootFbPitch;
+static uint32_t s_BootFbWidth;
+static uint32_t s_BootFbHeight;
+static uint32_t s_BootFbBpp;
+static uint32_t s_BootFbType = 0xFFu; /* raw mbi type, 0xFF = no fb fields */
+
 void OwMemSetBootInfo(uint32_t Magic, uint64_t MbiPhys) {
   const uint32_t *mbi;
   uint32_t flags;
@@ -144,8 +155,34 @@ void OwMemSetBootInfo(uint32_t Magic, uint64_t MbiPhys) {
   if (Magic != 0x2BADB002u || MbiPhys == 0u) return;
   mbi = (const uint32_t *)(uintptr_t)MbiPhys;
   flags = mbi[0];
-  if ((flags & 0x1u) == 0u) return;         /* no mem_* fields present */
-  s_FirmwareBytes = 0x100000ull + (uint64_t)mbi[2] * 1024ull;
+  if ((flags & 0x1u) != 0u)                 /* mem_* fields present */
+    s_FirmwareBytes = 0x100000ull + (uint64_t)mbi[2] * 1024ull;
+  if ((flags & 0x1000u) != 0u) {            /* framebuffer fields present */
+    uint32_t fb_type = (mbi[27] >> 8) & 0xFFu;
+    s_BootFbType = fb_type;
+    if (fb_type == 1u) {
+      s_BootFbAddr = (uint64_t)mbi[22] | ((uint64_t)mbi[23] << 32);
+      s_BootFbPitch = mbi[24];
+      s_BootFbWidth = mbi[25];
+      s_BootFbHeight = mbi[26];
+      s_BootFbBpp = mbi[27] & 0xFFu;
+    }
+  }
+}
+
+uint32_t OwMemBootFrameBufferType(void) { return s_BootFbType; }
+
+bool OwMemBootFrameBuffer(uint64_t *Addr, uint32_t *Pitch, uint32_t *Width,
+                          uint32_t *Height, uint32_t *Bpp) {
+  if (s_BootFbAddr == 0u || s_BootFbPitch == 0u || s_BootFbWidth == 0u ||
+      s_BootFbHeight == 0u)
+    return false;
+  if (Addr) *Addr = s_BootFbAddr;
+  if (Pitch) *Pitch = s_BootFbPitch;
+  if (Width) *Width = s_BootFbWidth;
+  if (Height) *Height = s_BootFbHeight;
+  if (Bpp) *Bpp = s_BootFbBpp;
+  return true;
 }
 
 uint64_t OwMemFirmwareBytes(void) { return s_FirmwareBytes; }
@@ -760,7 +797,6 @@ static OW_STATUS ow_mem_translate(uint64_t pml4, uint64_t va, uint64_t *out_pa,
   if (out_pa) *out_pa = (e & OW_PAGE_ADDR_MASK) + (va & (OW_PAGE_SIZE - 1u));
   if (out_flags) *out_flags = e & OW_PTE_SOFTWARE_BITS;
   return OW_SUCCESS;
-}
 #endif
 }
 

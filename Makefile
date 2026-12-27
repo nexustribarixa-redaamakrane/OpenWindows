@@ -8,7 +8,7 @@ CC = gcc
 CFLAGS = -std=c99 -ffreestanding -nostdlib -fstack-protector-strong -fno-pie \
          -Wall -Wextra -Werror \
          -I./inc -I./inc/bancode \
-         -I../superunicode/sutf/include -I../superunicode/include -I../vip \
+         -I../superunicode/sutf/include -I../superunicode/include -I../superunicode/superunicode/include -I../vip \
          -I../superunicode/sust/include \
          -I../superunicode/superunicode_extended/include \
          -I../OpenWindows-Essentials/vendor/superunicode/suf/include \
@@ -36,8 +36,14 @@ TERMINAL_FONT = assets/openwindows-terminal.suf
 FONT_HEADER_DIR = build-generated/generated
 FONT_HEADER = $(FONT_HEADER_DIR)/ow_terminal_font.h
 
+# SUCD character-database image (tools/gen_sucd.py output, committed as
+# assets/sucd.bin and embedded like the terminal font).
+SUCD_IMAGE = assets/sucd.bin
+SUCD_HEADER = $(FONT_HEADER_DIR)/sucd_image.h
+
 # Object files - Kernel Core
 CORE_OBJS = core/main.o \
+            core/owinitramfs.o \
             core/object.o \
             core/memory.o \
             core/pgfault.o \
@@ -186,6 +192,24 @@ SUAS_OBJS = suas/suas_sdf.o \
 SUTS_OBJS = suts/suts_suca.o \
             suts/suts_sre.o \
             suts/suts_sldf.o \
+            suts/suts_sldf_core.o \
+            suts/generated/suts_sldf_core_data.o \
+            suts/suts_sldf_general.o \
+            suts/generated/suts_sldf_general_data.o \
+            suts/suts_sldf_numbers.o \
+            suts/generated/suts_sldf_numbers_data.o \
+            suts/suts_sldf_dates.o \
+            suts/generated/suts_sldf_dates_data.o \
+            suts/suts_sldf_collation.o \
+            suts/generated/suts_sldf_collation_data.o \
+            suts/suts_sldf_person_names.o \
+            suts/generated/suts_sldf_person_names_data.o \
+            suts/suts_sldf_messageformat.o \
+            suts/generated/suts_sldf_messageformat_data.o \
+            suts/suts_sldf_keyboards.o \
+            suts/generated/suts_sldf_keyboards_data.o \
+            suts/suts_sldf_supplemental.o \
+            suts/generated/suts_sldf_supplemental_data.o \
             suts/suts_sivd.o \
             suts/suts_scss.o \
             suts/suts_sidn.o \
@@ -221,6 +245,40 @@ SUST_OBJS = sust/sust16.o \
 
 # Object files - Ecosystem (superunicode SUF font parser)
 SUF_OBJS = suf/suf_parser.o
+
+# Object files - Ecosystem (SUSICL / SUStdIClib, the SuperUnicode ICU
+# counterpart: char/string/locale/normalization/break/collation/encoding/
+# number/datetime/regex/bidi/transliteration/resource over SLDF+SUCA+SRE)
+STDIC_OBJS = stdic/stdic.o \
+             stdic/stdic_char.o \
+             stdic/stdic_string.o \
+             stdic/stdic_locale.o \
+             stdic/stdic_normalization.o \
+             stdic/stdic_break.o \
+             stdic/stdic_collation.o \
+             stdic/stdic_encoding.o \
+             stdic/stdic_number.o \
+             stdic/stdic_datetime.o \
+             stdic/stdic_regex.o \
+             stdic/stdic_bidi.o \
+             stdic/stdic_transliteration.o \
+             stdic/stdic_resource.o
+
+# Object files - Ecosystem (STRATA SUAS-023 repertoire version control over
+# the SUVMP mutability registry; no Unicode-style stability freeze)
+STRATA_OBJS = strata/strata.o \
+              strata/strata_persist.o
+
+# Object files - Ecosystem (ExtSUCS vSUTF engine SUSICL encoding uses)
+EXTSU_OBJS = extsucs/extsucs_big.o \
+             extsucs/vsutf.o \
+             extsucs/extsucs_ucd_names.o \
+             extsucs/extsucs_conv.o
+
+# Object files - Ecosystem (SUVMP registry implementation over base SUCS,
+# plus the generated UCD baseline name database SUVMP resolution reads)
+SUVMP_OBJS = sucs/sucs_mutability.o \
+             sucs/sucs_ucd_names.o
 
 # Object files - Ecosystem (vip UniVIP/FVIP)
 VIP_OBJS = vip/univip_fvip.o
@@ -262,7 +320,8 @@ ALL_OBJS = $(CORE_OBJS) $(HAL_OBJS) $(RC_OBJS) $(PS_OBJS) $(SYNC_OBJS) $(DPC_OBJ
            $(NET_OBJS) $(SENT_OBJS) $(CIS_OBJS) $(SYSCALL_OBJS) $(KAPI_OBJS) \
            $(SHELL_OBJS) $(LIB_OBJS) $(BANCODE_OBJS) \
            $(SUC_OBJS) $(SUAS_OBJS) $(SUTS_OBJS) $(SUTR_OBJS) \
-           $(SUST_OBJS) $(SUF_OBJS) $(VIP_OBJS) \
+           $(SUST_OBJS) $(SUF_OBJS) $(STDIC_OBJS) $(STRATA_OBJS) \
+           $(EXTSU_OBJS) $(SUVMP_OBJS) $(VIP_OBJS) \
            $(STOR_COMMON_OBJS) $(OWFS_OBJS) $(USFS_OBJS) $(STOR_CORE_OBJS)
 
 # Intermediate image
@@ -470,6 +529,36 @@ suts/%.o: $(SUAS_DIR)/src/suts/%.c
 	@mkdir -p suts
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# superunicode SLDF generated data tables (src/suts/generated)
+suts/generated/%.o: $(SUAS_DIR)/src/suts/generated/%.c
+	@mkdir -p suts/generated
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# superunicode SUSICL (SUStdIClib) ecosystem
+stdic/%.o: $(SUAS_DIR)/src/stdic/%.c
+	@mkdir -p stdic
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# superunicode STRATA (SUAS-023) ecosystem
+strata/%.o: $(SUAS_DIR)/src/strata/%.c
+	@mkdir -p strata
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# superunicode ExtSUCS vSUTF ecosystem (SUSICL encoding engine)
+extsucs/%.o: $(EXTSU_DIR)/src/%.c
+	@mkdir -p extsucs
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# superunicode SUVMP mutability registry + generated UCD baseline name
+# database (base SUCS TUs compiled from the sibling repo)
+sucs/sucs_mutability.o: $(SUAS_DIR)/superunicode/src/sucs_mutability.c
+	@mkdir -p sucs
+	$(CC) $(CFLAGS) -c $< -o $@
+
+sucs/sucs_ucd_names.o: $(SUAS_DIR)/superunicode/src/sucs_ucd_names.c
+	@mkdir -p sucs
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # superunicode SUTR ecosystem (compiled from sibling repo)
 sutr/%.o: $(SUAS_DIR)/src/sutr/%.c
 	@mkdir -p sutr
@@ -491,8 +580,11 @@ suf/%.o: $(SUF_DIR)/src/%.c
 $(FONT_HEADER): $(TERMINAL_FONT) tools/embed_suf.py
 	python tools/embed_suf.py $(TERMINAL_FONT) $@
 
+$(SUCD_HEADER): $(SUCD_IMAGE) tools/embed_sucd.py
+	python tools/embed_sucd.py $(SUCD_IMAGE) $@
+
 # lib/ow_superunicode.c includes the generated header as "ow_terminal_font.h".
-lib/ow_superunicode.o: $(FONT_HEADER)
+lib/ow_superunicode.o: $(FONT_HEADER) $(SUCD_HEADER)
 
 # vip UniVIP/FVIP ecosystem (compiled from sibling repo)
 vip/%.o: $(VIP_DIR)/%.c
@@ -1301,6 +1393,24 @@ sentinel/damagecntrl.c sentinel/fltrmgr.c \
                $(SUAS_DIR)/src/suts/suts_suca.c \
                $(SUAS_DIR)/src/suts/suts_sre.c \
                $(SUAS_DIR)/src/suts/suts_sldf.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_core.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_core_data.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_general.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_general_data.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_numbers.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_numbers_data.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_dates.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_dates_data.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_collation.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_collation_data.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_person_names.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_person_names_data.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_messageformat.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_keyboards.c \
+                $(SUAS_DIR)/src/suts/suts_sldf_supplemental.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_supplemental_data.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_messageformat_data.c \
+                $(SUAS_DIR)/src/suts/generated/suts_sldf_keyboards_data.c \
                $(SUAS_DIR)/src/suts/suts_sivd.c \
                $(SUAS_DIR)/src/suts/suts_scss.c \
                $(SUAS_DIR)/src/suts/suts_sidn.c \
@@ -1326,6 +1436,28 @@ sentinel/damagecntrl.c sentinel/fltrmgr.c \
                $(SUAS_DIR)/src/sutr/sutr_sfs.c \
                $(SUAS_DIR)/src/sutr/sutr_sim.c \
                $(SUAS_DIR)/src/sutr/sutr_skc.c \
+                $(SUAS_DIR)/src/stdic/stdic.c \
+                $(SUAS_DIR)/src/stdic/stdic_char.c \
+                $(SUAS_DIR)/src/stdic/stdic_string.c \
+                $(SUAS_DIR)/src/stdic/stdic_locale.c \
+                $(SUAS_DIR)/src/stdic/stdic_normalization.c \
+                $(SUAS_DIR)/src/stdic/stdic_break.c \
+                $(SUAS_DIR)/src/stdic/stdic_collation.c \
+                $(SUAS_DIR)/src/stdic/stdic_encoding.c \
+                $(SUAS_DIR)/src/stdic/stdic_number.c \
+                $(SUAS_DIR)/src/stdic/stdic_datetime.c \
+                $(SUAS_DIR)/src/stdic/stdic_regex.c \
+                $(SUAS_DIR)/src/stdic/stdic_bidi.c \
+                $(SUAS_DIR)/src/stdic/stdic_transliteration.c \
+                $(SUAS_DIR)/src/stdic/stdic_resource.c \
+                $(SUAS_DIR)/src/strata/strata.c \
+                $(SUAS_DIR)/src/strata/strata_persist.c \
+                $(EXTSU_DIR)/src/extsucs_big.c \
+                $(EXTSU_DIR)/src/vsutf.c \
+                $(EXTSU_DIR)/src/extsucs_ucd_names.c \
+                $(EXTSU_DIR)/src/extsucs_conv.c \
+                $(SUAS_DIR)/superunicode/src/sucs_mutability.c \
+                $(SUAS_DIR)/superunicode/src/sucs_ucd_names.c \
                $(SUST_DIR)/src/sust16.c $(SUST_DIR)/src/sustfixed.c \
                $(SUST_DIR)/src/esust.c \
                $(SUF_DIR)/src/suf_parser.c \
@@ -1356,7 +1488,7 @@ sentinel/damagecntrl.c sentinel/fltrmgr.c \
 # CMake can resolve the same include against its own generated copy; the two build
 # systems must therefore agree on the name, not on a relative path.
 HOSTTEST_INCLUDES = -I./boot -I./inc -I./inc/bancode -I$(BANCODE_DIR) \
-                    -I../superunicode/sutf/include -I../superunicode/include -I../vip \
+                    -I../superunicode/sutf/include -I../superunicode/include -I../superunicode/superunicode/include -I../vip \
                     -I../superunicode/sust/include \
                     -I../superunicode/superunicode_extended/include \
                     -I$(SUF_DIR)/include \
@@ -1371,6 +1503,13 @@ HOSTTEST_INCLUDES = -I./boot -I./inc -I./inc/bancode -I$(BANCODE_DIR) \
 HOSTTEST_ASAN_FLAGS = -std=c99 -Wall -Wextra -Werror -fno-pie -g \
                       -fsanitize=address,undefined -fno-omit-frame-pointer \
                       -DOW_HOST_HAL $(CIS_DEV_CFLAGS) $(HOSTTEST_INCLUDES)
+# clang on Windows defaults to the MSVC target (no pthread.h); the mingw
+# target finds pthread.h and the ASan runtime in the w64devkit sysroot
+# that the gcc builds already require.
+ifeq ($(findstring clang,$(CC)),clang)
+HOSTTEST_ASAN_FLAGS += --target=x86_64-w64-mingw32 -std=gnu11
+HOSTTEST_ASAN_LIBS = -lwinpthread
+endif
 HOSTTEST_ASAN_OUT = $(or $(TMPDIR),$(TEMP),/tmp)/openwinkrnl_asan.exe
 
 HOSTTEST_FLAGS = -std=c99 -Wall -Wextra -Werror -fno-pie -g -fstack-protector-strong -DOW_HOST_HAL \
@@ -1387,7 +1526,7 @@ owx-entries:
 # does NOT link the seed objects -- boot/owinit_seed.o would race host_boot.c for
 # the same catalog entries.  It does depend on all three image headers, because
 # the classifier and CRC tests read the real packed bytes.
-hosttest: $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(FONT_HEADER)
+hosttest: $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(FONT_HEADER) $(SUCD_HEADER)
 	$(MAKE) owx-entries
 	$(CC) $(HOSTTEST_FLAGS) $(HOSTTEST_SRC) -o $(HOSTTEST_OUT) -lpthread
 	$(HOSTTEST_OUT)
@@ -1396,8 +1535,14 @@ hosttest: $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(FONT_HEADER)
 # folded into hosttest because the sanitizers roughly double the run time and
 # slow the edit/test loop down; run both before landing anything that touches
 # bounds arithmetic.
-hosttest-asan: $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(FONT_HEADER)
-	$(CC) $(HOSTTEST_ASAN_FLAGS) $(HOSTTEST_SRC) -o $(HOSTTEST_ASAN_OUT)
+# Toolchain requirement: an ASan/UBSan runtime for the target.  gcc needs
+# libasan (absent from w64devkit); clang needs --target=x86_64-w64-mingw32
+# with the mingw compiler-rt libraries (a full LLVM mingw installation).
+# The LLVM build on the development machine ships only the MSVC ASan
+# runtime, which the GAS ps/switch.S in this source list cannot assemble
+# against, so `make hosttest-asan CC=clang` compiles but cannot link there.
+hosttest-asan: $(OWINIT_HEADER) $(EMERGENCY_HDRS) $(FONT_HEADER) $(SUCD_HEADER)
+	$(CC) $(HOSTTEST_ASAN_FLAGS) $(HOSTTEST_SRC) -o $(HOSTTEST_ASAN_OUT) $(HOSTTEST_ASAN_LIBS)
 	$(HOSTTEST_ASAN_OUT)
 
 # Build the emergency images and audit them like any other .owx: import-free,

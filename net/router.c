@@ -5,6 +5,22 @@
 
 static OW_TRIE_NODE* g_Root = (void*)0;
 
+/* Local hostname (SIDN-validated by the shell before storage). */
+static char g_Hostname[128] = "openwindows";
+
+OW_STATUS OwNetSetHostname(const char* Name) {
+    uint32_t i;
+    if (!Name || !Name[0]) return OW_ERR_INVALID_PARAM;
+    for (i = 0; Name[i] && i < sizeof(g_Hostname) - 1u; i++) {
+        g_Hostname[i] = Name[i];
+    }
+    if (Name[i] != '\0') return OW_ERR_INVALID_PARAM;
+    g_Hostname[i] = '\0';
+    return OW_SUCCESS;
+}
+
+const char* OwNetGetHostname(void) { return g_Hostname; }
+
 static OW_TRIE_NODE* net_alloc_node(void) {
     OW_TRIE_NODE* n = (OW_TRIE_NODE*)kcalloc(1, sizeof(OW_TRIE_NODE));
     return n;

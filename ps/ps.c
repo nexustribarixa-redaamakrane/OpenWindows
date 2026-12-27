@@ -79,7 +79,12 @@ static OW_THREAD_OBJECT*  s_ReadyTail;
 static uint32_t           s_TickCount;
 static uint32_t           s_NextTid = 1;   /* TID 0 = system thread */
 static uint32_t           s_NextPid  = OW_PS_PID_INIT; /* PID 0 = kernel, PID 1 = owinit */
+/* Read only from OwPsStartScheduler (kernel builds) and the AArch64 tick
+ * guard; declare under the same conditions so host builds do not carry a
+ * set-but-unused variable (clang -Werror). */
+#if !defined(OW_HOST_HAL) || defined(__aarch64__)
 static volatile uint32_t  s_SchedulerStarted = 0;
+#endif
 
 /* ---- Ready queue (intrusive singly-linked via NextReady) -------------- */
 static void ready_enqueue(OW_THREAD_OBJECT* Thr) {

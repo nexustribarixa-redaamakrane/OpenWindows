@@ -107,4 +107,46 @@ static inline const char* owsh_arg_pos(int argc, char** argv, int pos){
 
 static inline void owsh_print_obj_kv(const char* k, const char* v){ owsh_puts(k); owsh_puts(": "); owsh_puts(v?v:""); owsh_puts("\n"); }
 
+/* Minimal object model for PowerShell-styled output.
+ * Objects are property rows (Name/Value). Pipelines pass rows by calling the
+ * next stage for each row; no .NET/runtime required. */
+typedef struct {
+    const char* name;
+    const char* value;
+} OWSH_PROP;
+
+typedef struct {
+    const OWSH_PROP* props;
+    owsh_u32 count;
+} OWSH_OBJECT;
+
+typedef void (*owsh_obj_sink)(void* ctx, const OWSH_OBJECT* obj);
+
+static inline void owsh_obj_emit(owsh_obj_sink sink, void* ctx, const OWSH_OBJECT* obj){
+    if (sink && obj) sink(ctx, obj);
+}
+
+static inline void owsh_fmt_table_sink(void* ctx, const OWSH_OBJECT* obj){
+    owsh_u32 i;
+    (void)ctx;
+    if(!obj) return;
+    for(i=0;i<obj->count;i++){
+        owsh_puts(obj->props[i].name ? obj->props[i].name : "");
+        owsh_puts(": ");
+        owsh_puts(obj->props[i].value ? obj->props[i].value : "");
+        owsh_puts("\n");
+    }
+    owsh_puts("\n");
+}
+
+/* Simple pipeline: Where-Object Property Equals Value */
+static inline int owsh_obj_match_eq(const OWSH_OBJECT* obj, const char* prop, const char* value){
+    owsh_u32 i;
+    if(!obj||!prop||!value) return 0;
+    for(i=0;i<obj->count;i++){
+        if(owsh_ieq(obj->props[i].name, prop) && owsh_streq(obj->props[i].value, value)) return 1;
+    }
+    return 0;
+}
+
 #endif

@@ -122,9 +122,9 @@ static void test_trusted_admission(void) {
   char max_ok[130];
   char max_bad[130];
   char unterminated[128];
-  static const uint8_t bad_utf8[] = {'a', 0xC3, 0x28, 0x00};
+  static const uint8_t bad_sutf[] = {'a', 0xC3, 0x28, 0x00};
   static const uint8_t surrogate[] = {0xED, 0xA0, 0x80, 0x00};
-  /* U+110000 in the 5-byte SUTF-8 framing: the first SCP-plane codepoint.
+  /* U+110000 in the 5-byte SUTF framing: the first SCP-plane codepoint.
    * It decodes cleanly and is then refused as inadmissible rather than
    * malformed, which is the distinction the gateway needs. */
   static const uint8_t scp_plane[] = {0xF8, 0x84, 0x90, 0x80, 0x80, 0x00};
@@ -140,7 +140,8 @@ static void test_trusted_admission(void) {
   skto_check("trusted ASCII terminated",
              OwSktoNameCstr(&name)[OwSktoNameLength(&name)] == '\0', true);
 
-  /* Length is bytes, not codepoints, and the bytes are not normalised. */
+  /* Length is bytes, not codepoints.  Admitted bytes are SUCF-C
+   * canonical: an already-composed name is byte-exact. */
   st = OwSktoNameAdmitTrusted(&name, multibyte, sizeof(multibyte));
   skto_check_status("trusted multi-byte admits", st, SKTO_OK);
   skto_check("trusted multi-byte is byte-exact",
@@ -148,6 +149,41 @@ static void test_trusted_admission(void) {
                  bytes_equal((const uint8_t *)OwSktoNameCstr(&name),
                              (const uint8_t *)multibyte, 5u),
              true);
+
+  /* SUCF-C ingress canonicalization: decomposed "e" + U+0301 combining
+   * acute (65 CC 81) admits to the composed form (C3 A9), and admitting
+   * the composed spelling yields identical bytes -- canonical equality
+   * is what catalog comparison sees. */
+  {
+    ow_skto_name_t composed_name;
+    static const uint8_t decomposed[] = {0x65, 0xCC, 0x81, 0x00};
+    static const uint8_t composed[] = {0xC3, 0xA9, 0x00};
+    char saved[8];
+    size_t saved_len;
+    size_t i;
+
+    st = OwSktoNameAdmitTrusted(&name, (const char *)decomposed,
+                                sizeof(decomposed));
+    skto_check_status("decomposed name admits", st, SKTO_OK);
+    skto_check("decomposed admits to composed SUCF-C bytes",
+               OwSktoNameLength(&name) == 2u &&
+                   bytes_equal((const uint8_t *)OwSktoNameCstr(&name),
+                               composed, 2u),
+               true);
+    saved_len = OwSktoNameLength(&name);
+    for (i = 0u; i < saved_len; i++) {
+      saved[i] = OwSktoNameCstr(&name)[i];
+    }
+
+    st = OwSktoNameAdmitTrusted(&composed_name, (const char *)composed,
+                                sizeof(composed));
+    skto_check_status("composed name admits", st, SKTO_OK);
+    skto_check("canonical spellings admit identically",
+               OwSktoNameLength(&composed_name) == saved_len &&
+                   bytes_equal((const uint8_t *)OwSktoNameCstr(&composed_name),
+                               (const uint8_t *)saved, saved_len),
+               true);
+  }
 
   /* The namespace ceiling.  OWFS/USFS store 128 bytes including the NUL, so a
    * 127-byte name is complete and a 128-byte one is not admitted at all. */
@@ -179,9 +215,9 @@ static void test_trusted_admission(void) {
 
   /* Malformed SUTF-8 and inadmissible codepoints are refused with distinct
    * statuses so the gateway can report them differently. */
-  st = OwSktoNameAdmitTrusted(&name, (const char *)bad_utf8, sizeof(bad_utf8));
-  skto_check_status("malformed SUTF-8 is refused", st, SKTO_E_ENCODING);
-  /* A surrogate-form sequence is structurally invalid UTF-8, so the linked
+  st = OwSktoNameAdmitTrusted(&name, (const char *)bad_sutf, sizeof(bad_sutf));
+  skto_check_status("malformed SUTF is refused", st, SKTO_E_ENCODING);
+  /* A surrogate-form sequence is structurally invalid SUTF, so the linked
    * decoder reports ENCODING for it; it is a rejection either way. */
   st = OwSktoNameAdmitTrusted(&name, (const char *)surrogate,
                               sizeof(surrogate));
@@ -190,6 +226,23 @@ static void test_trusted_admission(void) {
                               sizeof(scp_plane));
   skto_check_status("SCP-plane codepoint is inadmissible", st,
                     SKTO_E_INADMISSIBLE);
+
+  /* SCSS overlay (SUTS-005 wired into admission): a Latin name with a
+   * Cyrillic lookalike slipped in (U+0430 CYRILLIC SMALL LETTER A,
+   * skeleton-identical to 'a') and a name hiding a restricted
+   * zero-width space (U+200B) are policy refusals, not encoding ones. */
+  {
+    static const uint8_t spoof[] = {0x61, 0xD0, 0xB0, 0x00};
+    static const uint8_t hidden[] = {0x61, 0xE2, 0x80, 0x8B, 0x62, 0x00};
+
+    st = OwSktoNameAdmitTrusted(&name, (const char *)spoof, sizeof(spoof));
+    skto_check_status("confusable mixed-script name is policy-refused", st,
+                      SKTO_E_POLICY);
+    st = OwSktoNameAdmitTrusted(&name, (const char *)hidden,
+                                sizeof(hidden));
+    skto_check_status("restricted-codepoint name is policy-refused", st,
+                      SKTO_E_POLICY);
+  }
 
   st = OwSktoNameAdmitTrusted(&name, NULL, 8u);
   skto_check_status("absent source is refused", st, SKTO_E_NULL);
@@ -538,7 +591,7 @@ static void test_vfs_skto_integration(void) {
   uint32_t bytes_read = 0;
   char over_limit_128[130];
   char over_limit_catalog[230];
-  static const uint8_t bad_utf8[] = {'a', 0xC3, 0x28, 0x00};
+  static const uint8_t bad_sutf[] = {'a', 0xC3, 0x28, 0x00};
   static const uint8_t scp_plane[] = {0xF8, 0x84, 0x90, 0x80, 0x80, 0x00};
   size_t i;
   OW_VAD_NODE *root = NULL;
@@ -561,8 +614,8 @@ static void test_vfs_skto_integration(void) {
   skto_check_status("VFS refuses 128-byte name without truncation", ost, OW_ERR_INVALID_PARAM);
 
   /* 3. Refusal of invalid SUTF-8 and inadmissible SCP at VFS boundary */
-  ost = OwVfsCreateFile((const char *)bad_utf8, 0);
-  skto_check_status("VFS refuses malformed SUTF-8 name", ost, OW_ERR_INVALID_PARAM);
+  ost = OwVfsCreateFile((const char *)bad_sutf, 0);
+  skto_check_status("VFS refuses malformed SUTF name", ost, OW_ERR_INVALID_PARAM);
 
   ost = OwVfsCreateFile((const char *)scp_plane, 0);
   skto_check_status("VFS refuses SCP-plane name", ost, OW_ERR_INVALID_PARAM);

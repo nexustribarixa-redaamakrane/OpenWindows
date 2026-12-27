@@ -3,6 +3,7 @@
 #include "../inc/ow_object.h"
 #include "../inc/ow_mem.h"
 #include "../inc/ow_kprintf.h"
+#include "../kapi/ow_skto_name.h"
 
 static OW_OBJECT_TYPE g_AlpcPortType = {
     "AlpcPort", 0x1001,
@@ -16,8 +17,19 @@ OW_STATUS OwAlpcInitialize(void) {
 
 OW_ALPC_PORT* OwAlpcCreatePort(const char* Name, bool IsServer) {
     OW_ALPC_PORT* port;
+    ow_skto_name_t admitted;
 
-    port = (OW_ALPC_PORT*)OwObjCreateObject(&g_AlpcPortType, Name, sizeof(OW_ALPC_PORT) - sizeof(OW_OBJECT_HEADER), (void*)0);
+    /* Port names cross the same trust boundary as file names: admit
+     * through SKTO (bounded, SUTF-validated, SUCF-C canonical) instead
+     * of truncating into the object header.  The syscall gateway already
+     * admits user names; re-admitting the canonical bytes is idempotent
+     * and covers kernel-internal callers too. */
+    if (OwSktoNameAdmitTrusted(&admitted, Name,
+                               OW_SKTO_NAME_STORAGE_BYTES) != SKTO_OK) {
+        return (void*)0;
+    }
+
+    port = (OW_ALPC_PORT*)OwObjCreateObject(&g_AlpcPortType, OwSktoNameCstr(&admitted), sizeof(OW_ALPC_PORT) - sizeof(OW_OBJECT_HEADER), (void*)0);
     if (!port) return (void*)0;
 
     port->IsServerPort = IsServer;

@@ -51,6 +51,7 @@ void* memset(void* s, int c, unsigned long n) {
  * shell is an ordinary file on the ordinary volume, reached through the ordinary
  * OWFS name lookup, and it is the same name the boot survey reported on. */
 static const char k_rescue_image[] = "owrs.owx";
+static const char k_shell_image[]  = "owsh.owx";
 
 /* The primary orchestrator, named so that a human reading the serial log can
  * tell which image was rejected without cross-referencing the kernel log. */
@@ -76,89 +77,43 @@ static void announce(void) {
  * formatting library: OW_SYS_UART_WRITE takes a NUL-terminated string, so a
  * number has to become text by hand.  Digits are emitted into a fixed buffer in
  * reverse and then walked backwards, which needs no allocation. */
-static void put_num(uint64_t v) {
-    char digits[20];
-    int  n = 0;
-
-    if (v == 0) {
-        ow_gate_putc('0');
-        return;
-    }
-    while (v != 0 && n < (int)sizeof(digits)) {
-        digits[n++] = (char)('0' + (int)(v % 10u));
-        v /= 10u;
-    }
-    while (n > 0) { n--; ow_gate_putc(digits[n]); }
-}
-
-/* Bring up the rescue shell.
- *
- * The one thing that can fail here is owrs.owx being absent, and it fails
- * VISIBLY: a spawn that returns -1 leaves the machine with an init and no shell,
- * which would look like a hung boot rather than a missing file. */
-static void start_rescue(void) {
-    int64_t pid = ow_gate_spawn(k_rescue_image);
-
-    if (pid < 0) {
-        ow_gate_puts(" owinitv: could NOT start the rescue shell (");
-        ow_gate_puts(k_rescue_image);
-        ow_gate_puts(").\r\n");
-        ow_gate_puts(" The volume has no usable ");
-        ow_gate_puts(k_rescue_image);
-        ow_gate_puts(", or the kernel refused to load it.\r\n");
-        ow_gate_puts(" There is no interactive shell on this machine.\r\n");
-        return;
-    }
-
-    ow_gate_puts(" owinitv: rescue shell (");
-    ow_gate_puts(k_rescue_image);
-    ow_gate_puts(") started.\r\n");
-    ow_gate_puts(" Type 'help' for the command list.\r\n");
-}
 
 int owinitv_main(void);
 
 int owinitv_main(void) {
+    int64_t pid;
+    const char *chosen = k_shell_image;
     announce();
-    start_rescue();
-
-    /* Park, and this is not optional.
-     *
-     * The loader seeds an entry return so a C main that finishes is a normal way
-     * for an image to end; returning from here lands on a trampoline that issues
-     * OW_SYS_PS_EXIT_THREAD, and PID 1 would exit.  A machine whose init has
-     * exited is not degraded, it is broken -- there would be nothing left to
-     * reap the rescue shell, respawn it, or answer any request the user mode
-     * makes.  So the init stays alive and yields the CPU instead, which is also
-     * the whole job: owrs does the work, owinitv keeps the userspace existing.
-     *
-     * Yielding rather than sleeping is deliberate.  OW_SYS_PS_SLEEP would put
-     * this thread on a wait queue that nothing will ever wake, which is a
-     * subtler way to die than exiting.
-     *
-     * But a BARE yield loop is its own kind of wrong, and this is where the two
-     * constraints above have to be balanced rather than just picked between.
-     * An unthrottled `int $0x80` yield loop is a busy-wait: it issues a full
-     * trap frame save, a syscall dispatch and a scheduler scan, then does it
-     * again immediately, and PID 1 doing that outruns everything else on the
-     * machine -- including the Ring 0 debug shell the operator is trying to use
-     * to diagnose why the boot is degraded.  Three such threads (this one, owrs,
-     * and user-hello) on a 100 Hz tick is enough to make the console unusable.
-     *
-     * So the loop yields, and then gives the CPU back for a tick.  The yield is
-     * what keeps PID 1 runnable, so it is never parked on a queue nothing wakes;
-     * the sleep is what stops it from eating the machine between yields.  One
-     * tick is short enough that the shell stays responsive and long enough that
-     * PID 1 is not the reason the console stutters. */
-    for (;;) {
-        int i;
-        for (i = 0; i < 8; i++) {
-            ow_gate_yield();
-        }
-        ow_gate_sleep(1);
+    pid = ow_gate_spawn(chosen);
+    if (pid < 0) {
+        chosen = k_rescue_image;
+        pid = ow_gate_spawn(chosen);
     }
 
-    /* No return.  Kept so that the compiler accepts a non-void function without
-     * assuming a code path that should not exist. */
+    if (pid < 0) {
+        ow_gate_puts(" owinitv: could NOT start shell (");
+        ow_gate_puts(k_shell_image);
+        ow_gate_puts(" / ");
+        ow_gate_puts(k_rescue_image);
+        ow_gate_puts(").\r\n");
+        ow_gate_puts(" There is no interactive shell on this machine.\r\n");
+    } else {
+        ow_gate_puts(" owinitv: shell started: ");
+        ow_gate_puts(chosen);
+        ow_gate_puts("\r\n");
+    }
+
+    /* Park forever as PID 1.  Never return (entry trampoline would exit thread). */
+    for (;;) {
+#if defined(__aarch64__)
+        register long x8 __asm__("x8") = 0x0D; /* YIELD */
+        register long x0 __asm__("x0") = 0;
+        register long x1 __asm__("x1") = 0;
+        register long x2 __asm__("x2") = 0;
+        __asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+#else
+        ow_gate_yield();
+#endif
+    }
     return 0;
 }

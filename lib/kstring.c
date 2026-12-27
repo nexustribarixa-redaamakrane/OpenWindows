@@ -1,5 +1,18 @@
-/* kstring.c - Freestanding String Operations */
+/* kstring.c - Freestanding String Operations
+ *
+ * Text model: kernel strings are SUTF byte strings (SuperUnicode text
+ * transport; ASCII is the one-byte subset).  Byte-oriented helpers
+ * (strlen/strncpy/strtok/strchr) keep their byte contracts -- ASCII
+ * delimiters can never occur inside a multibyte SUTF frame, so byte
+ * scanning is framing-safe.  Comparison goes through SUSCIL
+ * (stdic_string_compare over decoded codepoints, the same way a hosted
+ * OS compares text through its ICU) with a byte-compare fallback for
+ * invalid or long inputs; for valid SUTF the orderings coincide
+ * because the encoding is order-preserving. */
 #include "../inc/ow_string.h"
+#include "../../superunicode/include/stdic/stdic_types.h"
+#include "../../superunicode/include/stdic/stdic_string.h"
+#include "../../superunicode/include/stdic/stdic_encoding.h"
 
 size_t ow_strlen(const char* s) {
     size_t n = 0;
@@ -9,7 +22,21 @@ size_t ow_strlen(const char* s) {
 }
 
 int ow_strcmp(const char* a, const char* b) {
+    size_t la, lb;
     if (!a || !b) return 0;
+    la = ow_strlen(a);
+    lb = ow_strlen(b);
+    if (la <= 63u && lb <= 63u) {
+        sucs_ex_char_t ca[64];
+        sucs_ex_char_t cb[64];
+        size_t na = 0u, nb = 0u;
+        if (stdic_encoding_decode((const uint8_t*)a, la, 0, ca,
+                                  sizeof(ca) / sizeof(ca[0]), &na) == STDIC_OK &&
+            stdic_encoding_decode((const uint8_t*)b, lb, 0, cb,
+                                  sizeof(cb) / sizeof(cb[0]), &nb) == STDIC_OK) {
+            return stdic_string_compare(ca, na, cb, nb);
+        }
+    }
     while (*a && *a == *b) { a++; b++; }
     return (unsigned char)*a - (unsigned char)*b;
 }

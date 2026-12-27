@@ -25,6 +25,7 @@ compile_commands.json
 *.chk
 *.img
 *.bin
+!assets/sucd.bin
 *.iso
 *.flp
 *.vdi

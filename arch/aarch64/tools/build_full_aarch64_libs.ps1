@@ -30,7 +30,7 @@ function Get-CFiles([string]$p,[switch]$r){ if(-not(Test-Path $p)){return @()}; 
 $kernelDirs = 'core','hal','ps','syscall','kapi','sync','dpc','usermode','kdb','vfs','net','shell','rc','cis','kirql','irql','lib','diag','sentinel','kapa','sanitizer','storage','bancode','arch'
 $kernel = New-Object System.Collections.Generic.List[string]
 foreach ($d in $kernelDirs) { foreach ($f in (Get-CFiles (Join-Path $SrcRoot $d) -r)) { $kernel.Add($f) } }
-$kernel = $kernel | Where-Object { $_ -notmatch 'hal\\htl\.c$' -and $_ -notmatch '\\arch\\aarch64\\(kernel|hal|mm|ps)\\' -and $_ -notmatch '\\build' }
+$kernel = $kernel | Where-Object { $_ -notmatch 'hal\\htl\.c$' -and $_ -notmatch 'hal\\idt\.c$' -and $_ -notmatch 'hal\\kbd\.c$' -and $_ -notmatch '\\arch\\aarch64\\(kernel|hal|mm|ps)\\' -and $_ -notmatch '\\build' }
 
 $arch = @(
  (Join-Path $SrcRoot 'arch\aarch64\boot\boot_aarch64_full.S'),
@@ -43,6 +43,7 @@ $arch = @(
  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_string_aarch64.c'),
  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_irq_backend_aarch64.c'),
  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_aarch64_bringup_init.c'),
+ (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_hal_stubs_aarch64.c'),
  (Join-Path $SrcRoot 'arch\aarch64\hal\ow_aarch64_exc.c'),
  (Join-Path $SrcRoot 'hal\htl_aarch64.c')) | Where-Object { Test-Path $_ }
 

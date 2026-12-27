@@ -104,6 +104,20 @@ add_custom_command(
 )
 add_custom_target(ow_terminal_font DEPENDS ${OW_TERMINAL_FONT_HEADER})
 
+# SUCD character-database image (tools/gen_sucd.py output), embedded and
+# mounted+verified by the SuperUnicode initialization path.
+set(OW_SUCD_IMAGE "${CMAKE_CURRENT_SOURCE_DIR}/assets/sucd.bin")
+set(OW_SUCD_HEADER "${OWINIT_GENERATED_DIR}/sucd_image.h")
+add_custom_command(
+    OUTPUT ${OW_SUCD_HEADER}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_sucd.py
+            ${OW_SUCD_IMAGE} ${OW_SUCD_HEADER}
+    DEPENDS ${OW_SUCD_IMAGE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_sucd.py
+    COMMENT "Embedding SUCD character database image"
+)
+add_custom_target(sucd_image DEPENDS ${OW_SUCD_HEADER})
+
 # The OpenWindows kernel and hosted harness consume the complete SuperUnicode
 # reference surface, not only the ten OS integration adapters. These source
 # lists mirror the authoritative SuperUnicode targets so every SUAS, SUTS, and
@@ -139,6 +153,24 @@ set(SUTS_REFERENCE_SOURCES
     ${SUAS_DIR}/src/suts/suts_suca.c
     ${SUAS_DIR}/src/suts/suts_sre.c
     ${SUAS_DIR}/src/suts/suts_sldf.c
+    ${SUAS_DIR}/src/suts/suts_sldf_core.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_core_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_general.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_general_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_numbers.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_numbers_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_dates.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_dates_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_collation.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_collation_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_person_names.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_person_names_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_messageformat.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_messageformat_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_keyboards.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_keyboards_data.c
+    ${SUAS_DIR}/src/suts/suts_sldf_supplemental.c
+    ${SUAS_DIR}/src/suts/generated/suts_sldf_supplemental_data.c
     ${SUAS_DIR}/src/suts/suts_sivd.c
     ${SUAS_DIR}/src/suts/suts_scss.c
     ${SUAS_DIR}/src/suts/suts_sidn.c
@@ -180,6 +212,43 @@ set(SUST_REFERENCE_SOURCES
     ${SUST_DIR}/src/sustfixed.c
     ${SUST_DIR}/src/esust.c
 )
+# SUSICL (SUStdIClib): the SuperUnicode ICU counterpart, freestanding
+# integration layer over SLDF/SUCA/SRE/SUAS and ExtSUCS vSUTF.
+set(STDIC_REFERENCE_SOURCES
+    ${SUAS_DIR}/src/stdic/stdic.c
+    ${SUAS_DIR}/src/stdic/stdic_char.c
+    ${SUAS_DIR}/src/stdic/stdic_string.c
+    ${SUAS_DIR}/src/stdic/stdic_locale.c
+    ${SUAS_DIR}/src/stdic/stdic_normalization.c
+    ${SUAS_DIR}/src/stdic/stdic_break.c
+    ${SUAS_DIR}/src/stdic/stdic_collation.c
+    ${SUAS_DIR}/src/stdic/stdic_encoding.c
+    ${SUAS_DIR}/src/stdic/stdic_number.c
+    ${SUAS_DIR}/src/stdic/stdic_datetime.c
+    ${SUAS_DIR}/src/stdic/stdic_regex.c
+    ${SUAS_DIR}/src/stdic/stdic_bidi.c
+    ${SUAS_DIR}/src/stdic/stdic_transliteration.c
+    ${SUAS_DIR}/src/stdic/stdic_resource.c
+)
+# STRATA (SUAS-023): repertoire version control over the SUVMP registry.
+set(STRATA_REFERENCE_SOURCES
+    ${SUAS_DIR}/src/strata/strata.c
+    ${SUAS_DIR}/src/strata/strata_persist.c
+)
+# ExtSUCS vSUTF engine used by SUSICL encoding.
+set(EXTSU_REFERENCE_SOURCES
+    ${EXTSU_DIR}/src/extsucs_big.c
+    ${EXTSU_DIR}/src/vsutf.c
+    ${EXTSU_DIR}/src/extsucs_ucd_names.c
+    ${EXTSU_DIR}/src/extsucs_conv.c
+)
+# SUVMP mutability registry (base SUCS). The 8 MB generated UCD name
+# database TU is deliberately not compiled into the kernel image;
+# image is mounted.
+set(SUVMP_REFERENCE_SOURCES
+    ${SUAS_DIR}/superunicode/src/sucs_mutability.c
+    ${SUAS_DIR}/superunicode/src/sucs_ucd_names.c
+)
 set(VIP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vip")
 set(STORAGE_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../OpenWindows-Storage/common")
 set(OWFS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../OpenWindows-Storage/owfs")
@@ -202,6 +271,7 @@ set(OW_INCLUDE_DIRS
     ${EXTSU_DIR}/include
     ${SUF_DIR}/include
     ${SUAS_DIR}/include
+    ${SUAS_DIR}/superunicode/include
     ${ESSENTIALS_DIR}/Software/kconfctl
     ${ESSENTIALS_DIR}/Software/banhammer
     ${ESSENTIALS_DIR}/DLL/kconf64
@@ -258,6 +328,10 @@ set(KERNEL_COMMON_SOURCES
     ${SUTR_REFERENCE_SOURCES}
     ${SUTF_REFERENCE_SOURCES}
     ${SUST_REFERENCE_SOURCES}
+    ${STDIC_REFERENCE_SOURCES}
+    ${STRATA_REFERENCE_SOURCES}
+    ${EXTSU_REFERENCE_SOURCES}
+    ${SUVMP_REFERENCE_SOURCES}
     shell/shell.c
     ps/ps.c
     ps/switch.S
@@ -480,7 +554,7 @@ set(KERNEL_BAREMETAL_SOURCES
 )
 
 add_executable(openwinkrnl_pe ${KERNEL_BAREMETAL_SOURCES})
-add_dependencies(openwinkrnl_pe ow_terminal_font)
+add_dependencies(openwinkrnl_pe ow_terminal_font sucd_image)
 set_target_properties(openwinkrnl_pe PROPERTIES
     OUTPUT_NAME "openwinkrnl.pe"
     SUFFIX ""
@@ -587,7 +661,7 @@ set(HOSTTEST_SOURCES
 )
 
 add_executable(hosttest ${HOSTTEST_SOURCES})
-add_dependencies(hosttest ow_terminal_font)
+add_dependencies(hosttest ow_terminal_font sucd_image)
 add_dependencies(hosttest owinit_image owinitv_image owrs_image owsh_image)
 target_include_directories(hosttest PRIVATE ${OW_INCLUDE_DIRS})
 target_link_libraries(hosttest PRIVATE suas_static suts_static sutr_static)

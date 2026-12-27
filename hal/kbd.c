@@ -1,8 +1,10 @@
 /* kbd.c - PS/2 keyboard driver with automatic detection (HAL component)
  *
  * Polls the classic PC 8042 / i8042 controller (ports 0x60/0x64) and
- * translates scancode set 1 into ASCII for the debug shell. No IRQs
- * required: the shell polls OwHalKbdCanRead in its input loop.
+ * reports scancode set 1 key events (keycode, modifiers, press/release/
+ * repeat) for the SUAS-019 STIM text input model in lib/ow_superunicode.c.
+ * OwHalKbdReadChar remains as a compatibility wrapper over the same event
+ * stream. No IRQs required: the shell polls in its input loop.
  *
  * Automatic detection: the controller is probed with 0xAA self-test, the
  * keyboard interface with 0xAB, then the keyboard is reset (0xFF) and
@@ -30,8 +32,10 @@
 
 #define KBD_STATUS_TIMEOUT  0x8000U
 
-/* Scancode set 1 translation tables (0 = swallow, modifier, or unknown). */
-static const char g_kbd_plain[128] = {
+/* Scancode set 1 translation tables (0 = swallow, modifier, or unknown).
+ * Non-static: lib/ow_superunicode.c builds the STIM layout from exactly
+ * these tables, so HAL char output and STIM text output cannot drift. */
+const char OwHalKbdPlain[128] = {
     [0x01] = 0, [0x02] = '1', [0x03] = '2', [0x04] = '3', [0x05] = '4',
     [0x06] = '5', [0x07] = '6', [0x08] = '7', [0x09] = '8', [0x0A] = '9',
     [0x0B] = '0', [0x0C] = '-', [0x0D] = '=', [0x0E] = '\b', [0x0F] = '\t',
@@ -45,7 +49,7 @@ static const char g_kbd_plain[128] = {
     [0x37] = '*', [0x39] = ' '
 };
 
-static const char g_kbd_shift[128] = {
+const char OwHalKbdShift[128] = {
     [0x02] = '!', [0x03] = '@', [0x04] = '#', [0x05] = '$', [0x06] = '%',
     [0x07] = '^', [0x08] = '&', [0x09] = '*', [0x0A] = '(', [0x0B] = ')',
     [0x0C] = '_', [0x0D] = '+', [0x1A] = '{', [0x1B] = '}', [0x1C] = '\r', [0x27] = ':',
@@ -63,9 +67,12 @@ static uint8_t g_kbd_present = 0;
 static uint8_t g_kbd_init    = 0;
 static uint8_t g_shift_state = 0;
 static uint8_t g_kbd_caps    = 0;
+static uint8_t g_altgr_state = 0; /* right Alt (E0 38) held */
+static uint8_t g_ctrl_state  = 0; /* left/right Ctrl held */
 static uint8_t g_kbd_ext     = 0;
-static uint8_t g_kbd_have    = 0;
-static char    g_kbd_char    = 0;
+static uint8_t g_kbd_held    = 0; /* make code currently held (repeat detect) */
+static uint8_t g_kbd_event_have = 0;
+static OW_KBD_EVENT g_kbd_event;
 
 static uint8_t kbd_status_wait_output(void) {
     uint32_t t;
@@ -100,38 +107,55 @@ static uint8_t kbd_read_byte(void) {
     return ow_inb(KBD_DATA_PORT);
 }
 
-/* Translate one make/release scancode into an ASCII char (0 = swallow). */
-static char kbd_translate(uint8_t Scancode) {
-    uint8_t make = Scancode & 0x7FU;
+static uint16_t kbd_modifiers_snapshot(void) {
+    uint16_t m = 0;
+    if (g_shift_state) m = (uint16_t)(m | OW_KBD_MOD_SHIFT);
+    if (g_kbd_caps) m = (uint16_t)(m | OW_KBD_MOD_CAPS);
+    if (g_altgr_state) m = (uint16_t)(m | OW_KBD_MOD_ALTGR);
+    if (g_ctrl_state) m = (uint16_t)(m | OW_KBD_MOD_CTRL);
+    return m;
+}
 
-    if (Scancode & 0x80U) {
-        /* Release: track the shift keys only. */
-        if (make == 0x2A || make == 0x36) g_shift_state = 0;
-        return 0;
+/* Fold one raw scancode into a key event: modifier state tracking (shift
+ * held, caps toggled on press only), typematic-repeat detection against
+ * the currently held key, and the modifier snapshot for this event. */
+static void kbd_fill_event(uint8_t Scancode, bool Extended, OW_KBD_EVENT* Out) {
+    uint8_t make = (uint8_t)(Scancode & 0x7FU);
+    bool release = (Scancode & 0x80U) != 0;
+    uint8_t action;
+
+    if (release) {
+        action = OW_KBD_ACT_RELEASE;
+    } else if (!Extended && make == g_kbd_held && make != 0U) {
+        action = OW_KBD_ACT_REPEAT;
+    } else {
+        action = OW_KBD_ACT_PRESS;
     }
 
-    switch (make) {
-    case 0x2A: case 0x36:                      /* left/right shift */
-        g_shift_state = 1;
-        return 0;
-    case 0x3A:                                 /* caps lock */
-        g_kbd_caps = g_kbd_caps ? 0U : 1U;
-        return 0;
-    case 0x1D: case 0x38:                      /* ctrl / alt */
-    case 0x45: case 0x46:                      /* num / scroll lock */
-        return 0;
-    default:
-        break;
+    if (Extended && make == 0x38) {              /* right Alt = AltGr */
+        g_altgr_state = release ? 0U : 1U;
+    }
+    if (make == 0x1D) {                          /* left/right Ctrl */
+        g_ctrl_state = release ? 0U : 1U;
+    }
+    if (make == 0x2A || make == 0x36) {          /* left/right shift */
+        g_shift_state = release ? 0U : 1U;
+    } else if (!release && action == OW_KBD_ACT_PRESS && make == 0x3A) {
+        g_kbd_caps = g_kbd_caps ? 0U : 1U;       /* caps lock: press only */
     }
 
-    if (g_shift_state) {
-        return g_kbd_shift[make];
+    if (!Extended) {
+        if (release) {
+            if (make == g_kbd_held) g_kbd_held = 0;
+        } else if (action == OW_KBD_ACT_PRESS && make != 0x2AU &&
+                   make != 0x36U && make != 0x3AU) {
+            g_kbd_held = make;
+        }
     }
-    if (g_kbd_caps && make >= 0x10 && make <= 0x32 && g_kbd_plain[make] >= 'a' &&
-        g_kbd_plain[make] <= 'z') {
-        return (char)(g_kbd_plain[make] - 32);
-    }
-    return g_kbd_plain[make];
+
+    Out->keycode = Extended ? (0x8000u | (uint32_t)make) : (uint32_t)make;
+    Out->modifiers = kbd_modifiers_snapshot();
+    Out->action = action;
 }
 
 /* Drain the output buffer so stale bytes don't surface as input. */
@@ -147,6 +171,11 @@ bool OwHalKbdInitialize(void) {
     uint8_t present;
     if (g_kbd_init) return g_kbd_present != 0;
     g_kbd_init = 1;
+    g_kbd_held = 0;
+    g_kbd_event_have = 0;
+    g_kbd_ext = 0;
+    g_altgr_state = 0;
+    g_ctrl_state = 0;
     present = 1;
 
     /* Probe (best effort, non-fatal): controller self-test 0xAA -> 0x55. */
@@ -187,21 +216,46 @@ bool OwHalKbdInitialize(void) {
 
 bool OwHalKbdCanRead(void) {
     if (!g_kbd_init) return false;
-    if (!g_kbd_have) {
+    if (!g_kbd_event_have) {
         while (ow_inb(KBD_STATUS_PORT) & KBD_STAT_OUT_FULL) {
             uint8_t sc = ow_inb(KBD_DATA_PORT);
-            char c;
-            if (g_kbd_ext) { g_kbd_ext = 0; continue; }
+            bool extended = false;
             if (sc == 0xE0U || sc == 0xE1U) { g_kbd_ext = 1; continue; }
-            c = kbd_translate(sc);
-            if (c != 0) { g_kbd_have = 1; g_kbd_char = c; break; }
+            if (g_kbd_ext) { extended = true; g_kbd_ext = 0; }
+            kbd_fill_event(sc, extended, &g_kbd_event);
+            g_kbd_event_have = 1;
+            break;
         }
     }
-    return g_kbd_have != 0;
+    return g_kbd_event_have != 0;
 }
 
+bool OwHalKbdReadEvent(OW_KBD_EVENT* Out) {
+    if (!Out || !OwHalKbdCanRead()) return false;
+    *Out = g_kbd_event;
+    g_kbd_event_have = 0;
+    return true;
+}
+
+/* Compatibility char view over the event stream: press/repeat events only,
+ * resolved through the same tables the STIM layout is built from. */
 char OwHalKbdReadChar(void) {
-    if (!OwHalKbdCanRead()) return '\0';
-    g_kbd_have = 0;
-    return g_kbd_char;
+    OW_KBD_EVENT ev;
+    while (OwHalKbdReadEvent(&ev)) {
+        uint8_t sc;
+        char c;
+        if (ev.action == OW_KBD_ACT_RELEASE) continue;
+        if ((ev.keycode & 0x8000u) != 0) continue;
+        sc = (uint8_t)ev.keycode;
+        if ((ev.modifiers & OW_KBD_MOD_SHIFT) != 0) {
+            c = OwHalKbdShift[sc];
+        } else {
+            c = OwHalKbdPlain[sc];
+            if ((ev.modifiers & OW_KBD_MOD_CAPS) != 0 && c >= 'a' && c <= 'z') {
+                c = (char)(c - 32);
+            }
+        }
+        if (c != 0) return c;
+    }
+    return '\0';
 }

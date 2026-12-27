@@ -5,6 +5,7 @@
 #include "../inc/ow_owx.h"
 #include "../inc/ow_string.h"
 #include "../inc/ow_kprintf.h"
+#include "../inc/ow_superunicode.h"
 #include "owdisk.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -81,6 +82,45 @@ OW_STATUS OwFsOwfsMkdir(const char* name, uint32_t* out_inode) {
                             (const uint8_t*)name, (size_t)ow_strlen(name),
                             out_inode);
     return map_owfs(st);
+}
+
+OW_STATUS OwFsOwfsMkdirPath(const char* path, uint32_t* out_inode) {
+    htl_device_t* dev;
+    const char* p;
+    uint32_t parent = OWFS_ROOT_INODE;
+    uint32_t ino = OWFS_ROOT_INODE;
+    char name[64];
+    uint32_t ni;
+    owfs_status_t st;
+
+    if (out_inode) *out_inode = 0;
+    if (!path || !path[0]) return (OW_STATUS)OWFS_ERR_INVALID_PARAM;
+    if (!g_owfs_formatted || !g_owfs_mounted) return (OW_STATUS)OWFS_ERR_IO;
+    dev = OwHalGetPrimaryDisk();
+    p = path;
+    /* accept F:/OpenWindows/... or /OpenWindows/... */
+    if ((p[0] == 'F' || p[0] == 'f') && p[1] == ':' ) p += 2;
+    while (*p == '/') p++;
+    if (*p == 0) return (OW_STATUS)OWFS_ERR_INVALID_PARAM;
+
+    while (*p) {
+        ni = 0;
+        while (*p && *p != '/' && ni < (uint32_t)sizeof(name) - 1) name[ni++] = *p++;
+        name[ni] = 0;
+        while (*p == '/') p++;
+        if (ni == 0) continue;
+
+        st = owfs_catalog_lookup(dev, &g_owfs_sb, parent,
+                                 (const uint8_t*)name, (size_t)ni, &ino);
+        if (st != OWFS_OK) {
+            st = owfs_catalog_mkdir(dev, &g_owfs_sb, parent,
+                                    (const uint8_t*)name, (size_t)ni, &ino);
+            if (st != OWFS_OK) return map_owfs(st);
+        }
+        parent = ino;
+    }
+    if (out_inode) *out_inode = ino;
+    return OW_SUCCESS;
 }
 
 OW_STATUS OwFsOwfsCreate(const char* name, uint32_t* out_inode) {
@@ -182,9 +222,12 @@ OW_STATUS OwFsOwfsRead(const char* name, uint8_t* buf, uint32_t cap,
     return OwFsOwfsReadOffset(name, buf, 0, cap, out_read);
 }
 
-/* Shared body for OwFsOwfsList / OwFsOwfsListIn: enumerate one catalog, print
- * each visible entry, and report the count. */
-static OW_STATUS owfs_list_catalog(uint32_t catalog_inode, uint32_t* out_count) {
+/* Shared body for OwFsOwfsList / OwFsOwfsListIn / OwFsOwfsListFiltered:
+ * enumerate one catalog, print each visible (and, when a pattern is
+ * given, regex-matching) entry, and report the printed count. */
+static OW_STATUS owfs_list_catalog(uint32_t catalog_inode, uint32_t* out_count,
+                                   const uint8_t* pattern,
+                                   uint32_t pattern_length) {
     htl_device_t* dev = OwHalGetPrimaryDisk();
     owfs_catalog_entry_t entries[OWFS_ENTRIES_PER_BLOCK];
     uint32_t count = 0;
@@ -196,21 +239,55 @@ static OW_STATUS owfs_list_catalog(uint32_t catalog_inode, uint32_t* out_count) 
     st = owfs_catalog_list(dev, &g_owfs_sb, catalog_inode,
                            entries, OWFS_ENTRIES_PER_BLOCK, &count);
     if (st != OWFS_OK) return (OW_STATUS)st;
-    for (i = 0; i < count; i++) {
-        ow_kprintf("  [%s] %s (ino %u)\r\n",
-                   entries[i].entry_type == OWFS_ENTRY_CATALOG ? "DIR " : "FILE",
-                   (const char*)entries[i].name, entries[i].inode_number);
+    /* Directory order is SUSICL collation order (root locale), not raw
+     * catalog order: names are SUTF byte strings compared as SUCS text. */
+    for (i = 1; i < count; i++) {
+        owfs_catalog_entry_t key = entries[i];
+        uint32_t j = i;
+        while (j > 0 && OwSuperUnicodeCollateCompare(
+                            entries[j - 1].name, entries[j - 1].name_length,
+                            key.name, key.name_length) > 0) {
+            entries[j] = entries[j - 1];
+            j--;
+        }
+        entries[j] = key;
     }
-    if (out_count) *out_count = count;
+    {
+        uint32_t printed = 0;
+        for (i = 0; i < count; i++) {
+            if (pattern) {
+                bool matched = false;
+                if (OwSuperUnicodeRegexTest(
+                        pattern, pattern_length, entries[i].name,
+                        entries[i].name_length, &matched) &&
+                    !matched) {
+                    continue;
+                }
+            }
+            ow_kprintf("  [%s] %s (ino %u)\r\n",
+                       entries[i].entry_type == OWFS_ENTRY_CATALOG ? "DIR " : "FILE",
+                       (const char*)entries[i].name, entries[i].inode_number);
+            printed++;
+        }
+        if (out_count) *out_count = printed;
+    }
     return OW_SUCCESS;
 }
 
 OW_STATUS OwFsOwfsList(uint32_t* out_count) {
-    return owfs_list_catalog((uint32_t)OWFS_ROOT_INODE, out_count);
+    return owfs_list_catalog((uint32_t)OWFS_ROOT_INODE, out_count,
+                             (const uint8_t*)0, 0);
 }
 
 OW_STATUS OwFsOwfsListIn(uint32_t inode, uint32_t* out_count) {
-    return owfs_list_catalog(inode, out_count);
+    return owfs_list_catalog(inode, out_count, (const uint8_t*)0, 0);
+}
+
+OW_STATUS OwFsOwfsListFiltered(uint32_t inode, const uint8_t* pattern,
+                               uint32_t pattern_length,
+                               uint32_t* out_count) {
+    if (!pattern || pattern_length == 0u) return (OW_STATUS)OWFS_ERR_INVALID_PARAM;
+    return owfs_list_catalog(inode, out_count, pattern, pattern_length);
 }
 
 uint32_t OwFsOwfsRootInode(void) { return (uint32_t)OWFS_ROOT_INODE; }

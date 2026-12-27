@@ -25,6 +25,11 @@
  * byte string in the same object for the existing OWFS/USFS interfaces, which
  * still take `const char *`.
  *
+ * Admitted bytes are in SUCF-C canonical form (SUAS-004, through the
+ * SUSICL normalization service): canonically-equivalent spellings of a
+ * name admit to identical bytes, and the published length is the
+ * canonical byte length, which may differ from the source length.
+ *
  * Namespace ceiling: the adapter storage bound is SKTO_NAME_MAX_BYTES (128)
  * including its terminator, which matches the OWFS/USFS baseline
  * OWFS_NAME_MAX_BYTES. It therefore accepts at most 127 content bytes and

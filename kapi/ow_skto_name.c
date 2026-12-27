@@ -9,6 +9,7 @@
 #include "../inc/ow_io.h"
 #include "../inc/ow_mem.h"
 #include "../inc/ow_memory.h"
+#include "../inc/ow_superunicode.h"
 
 typedef struct _OW_SKTO_NAME_LIMITS {
     skto_limits_t limits;
@@ -27,6 +28,46 @@ static void name_clear(ow_skto_name_t *out) {
     out->bytes[0] = 0u;
 }
 
+/* SUCF-C canonicalization at ingress (SUAS-004 via SUSICL): the admitted
+ * bytes are rewritten to canonical form so canonically-equivalent
+ * spellings of the same name admit to identical bytes everywhere the
+ * kernel compares or stores them.  The span was already SUTF-validated
+ * by SKTO admission, so failure here is capacity, reported as such --
+ * never a truncated prefix.  Already-canonical names (the overwhelming
+ * common case) return byte-identical through the façade fast path. */
+static skto_status_t name_normalize(ow_skto_name_t *out,
+                                    const ow_skto_name_limits_t *limits) {
+    uint8_t normalized[OW_SKTO_NAME_STORAGE_BYTES];
+    size_t normalized_len = 0u;
+    size_t written = 0u;
+    size_t i;
+    skto_status_t st;
+
+    if (!OwSuperUnicodeNormalizeSutfC(out->bytes, out->text.len, normalized,
+                                      sizeof(normalized), &normalized_len)) {
+        return SKTO_E_CAPACITY;
+    }
+    if (normalized_len == out->text.len) {
+        bool same = true;
+        for (i = 0u; i < normalized_len; i++) {
+            if (normalized[i] != out->bytes[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return SKTO_OK;
+        }
+    }
+    st = suas_skto_admit(normalized, normalized_len, (skto_range_fn)0,
+                         (void *)0, &limits->limits, out->bytes,
+                         sizeof(out->bytes), &out->text, &written);
+    if (st == SKTO_OK) {
+        out->bytes[written] = 0u;
+    }
+    return st;
+}
+
 static skto_status_t name_finish(ow_skto_name_t *out,
                                  const ow_skto_name_limits_t *limits,
                                  skto_status_t st) {
@@ -38,10 +79,25 @@ static skto_status_t name_finish(ow_skto_name_t *out,
         name_clear(out);
         return SKTO_E_POLICY;
     }
+    st = name_normalize(out, limits);
+    if (st != SKTO_OK) {
+        name_clear(out);
+        return st;
+    }
     st = suas_skto_name_check(&out->text, &limits->limits);
     if (st != SKTO_OK) {
         name_clear(out);
         return st;
+    }
+    /* SCSS security overlay (SUTS-005): restricted codepoints,
+     * intra-name confusable pairs and script-boundary mixing are
+     * refused here, on the canonicalized bytes, so every admitted
+     * name (VFS, ALPC ports, spawned images) is spoof-safe by
+     * construction.  SIS structure is deliberately not imposed:
+     * object names legitimately contain '.', '-', '_' and digits. */
+    if (!OwSuperUnicodeScssNameSafe(out->bytes, out->text.len)) {
+        name_clear(out);
+        return SKTO_E_POLICY;
     }
     return SKTO_OK;
 }

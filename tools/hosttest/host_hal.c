@@ -4,6 +4,7 @@
  * flow can be executed and validated on the build host. */
 #include "../../inc/ow_types.h"
 #include "../../inc/ow_hal.h"
+#include "../../inc/ow_superunicode.h"
 #include "../../inc/ow_crash_msg.h"
 #include <stdint.h>
 #include <stddef.h>
@@ -55,6 +56,9 @@ void HostHalSetInputScript(const char* script) { g_in_script = script; g_in_pos 
 void OwHalUartInit(void) { }
 
 void OwHalUartWriteChar(char c) {
+    /* Mirror hal/htl.c: captured serial output also feeds the
+     * SuperUnicode console plane exactly once. */
+    (void)OwSuperUnicodeConsoleWrite(&c, 1u);
     if (g_out_len + 1 < HOST_OUT_CAP) {
         g_out[g_out_len++] = c;
         g_out[g_out_len] = '\0';
@@ -81,15 +85,50 @@ uint8_t OwHalPortReadByte(uint16_t Port) { (void)Port; return 0; }
 void OwHalPortWriteByte(uint16_t Port, uint8_t Value) { (void)Port; (void)Value; }
 
 /* No real PS/2 hardware on the harness; the shell uses UART script input. */
+void OwHalBeep(uint32_t FrequencyHz, uint32_t DurationMs) {
+    (void)FrequencyHz;
+    (void)DurationMs;
+}
 bool OwHalKbdInitialize(void) { return false; }
 bool OwHalKbdCanRead(void) { return false; }
 char OwHalKbdReadChar(void) { return '\0'; }
+bool OwHalKbdReadEvent(OW_KBD_EVENT *Out) { (void)Out; return false; }
+/* Real PS/2 set-1 tables (mirror of hal/kbd.c): the STIM layout in
+ * lib/ow_superunicode.c is built from these in the host harness, so they
+ * must not be zero-filled or every binding would vanish. */
+const char OwHalKbdPlain[128] = {
+    [0x01] = 0, [0x02] = '1', [0x03] = '2', [0x04] = '3', [0x05] = '4',
+    [0x06] = '5', [0x07] = '6', [0x08] = '7', [0x09] = '8', [0x0A] = '9',
+    [0x0B] = '0', [0x0C] = '-', [0x0D] = '=', [0x0E] = '\b', [0x0F] = '\t',
+    [0x10] = 'q', [0x11] = 'w', [0x12] = 'e', [0x13] = 'r', [0x14] = 't',
+    [0x15] = 'y', [0x16] = 'u', [0x17] = 'i', [0x18] = 'o', [0x19] = 'p',
+    [0x1A] = '[', [0x1B] = ']', [0x1C] = '\r', [0x1E] = 'a', [0x1F] = 's', [0x20] = 'd',
+    [0x21] = 'f', [0x22] = 'g', [0x23] = 'h', [0x24] = 'j', [0x25] = 'k',
+    [0x26] = 'l', [0x27] = ';', [0x28] = '\'', [0x29] = '`', [0x2B] = '\\',
+    [0x2C] = 'z', [0x2D] = 'x', [0x2E] = 'c', [0x2F] = 'v', [0x30] = 'b',
+    [0x31] = 'n', [0x32] = 'm', [0x33] = ',', [0x34] = '.', [0x35] = '/',
+    [0x37] = '*', [0x39] = ' '
+};
+const char OwHalKbdShift[128] = {
+    [0x02] = '!', [0x03] = '@', [0x04] = '#', [0x05] = '$', [0x06] = '%',
+    [0x07] = '^', [0x08] = '&', [0x09] = '*', [0x0A] = '(', [0x0B] = ')',
+    [0x0C] = '_', [0x0D] = '+', [0x1A] = '{', [0x1B] = '}', [0x1C] = '\r', [0x27] = ':',
+    [0x28] = '"', [0x29] = '~', [0x2B] = '|', [0x33] = '<', [0x34] = '>',
+    [0x35] = '?', [0x37] = '*', [0x39] = ' ',
+    [0x10] = 'Q', [0x11] = 'W', [0x12] = 'E', [0x13] = 'R', [0x14] = 'T',
+    [0x15] = 'Y', [0x16] = 'U', [0x17] = 'I', [0x18] = 'O', [0x19] = 'P',
+    [0x1E] = 'A', [0x1F] = 'S', [0x20] = 'D', [0x21] = 'F', [0x22] = 'G',
+    [0x23] = 'H', [0x24] = 'J', [0x25] = 'K', [0x26] = 'L',
+    [0x2C] = 'Z', [0x2D] = 'X', [0x2E] = 'C', [0x2F] = 'V', [0x30] = 'B',
+    [0x31] = 'N', [0x32] = 'M'
+};
 
 /* ---- VGA: no screen on the harness, everything is serial/console output --- */
 static uint64_t g_host_uptime_ms = 0;
 
 void OwHalVgaInitialize(void) { }
 void OwHalVgaWriteChar(char c) { (void)c; }
+void OwHalVgaFlushLine(void) { }
 void OwHalVgaSetAttr(uint8_t Attr) { (void)Attr; }
 void OwHalVgaSetEnabled(bool Enabled) { (void)Enabled; }
 void OwHalVgaClearAll(uint8_t Attr) { (void)Attr; }

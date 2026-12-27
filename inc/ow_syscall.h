@@ -108,6 +108,69 @@
 #define OW_SYS_KDB_BRIDGE_MAGIC        0x4B444243U /* 'KDB C' */
 #define OW_SYS_KDB_BRIDGE_VERSION      1U
 
+/* SuperUnicode text query (SUSICL userspace surface): P1 = SUCS
+ * codepoint, P2 = user output buffer, P3 = buffer capacity bytes.
+ * The buffer receives OW_SYS_SU_TEXT_INFO followed by the effective
+ * character name (NUL-terminated, NameLength bytes including the NUL)
+ * truncated to the capacity.  Returns the total needed
+ * (sizeof(header) + NameLength), or a negative OW_SYS_VFS_E* code. */
+#define OW_SYS_SU_TEXT_INFO            0x023U
+typedef struct _OW_SU_TEXT_INFO {
+    uint32_t EffectiveCp;   /* codepoint the input denotes at HEAD      */
+    uint32_t Width;         /* SGW grid cells (0/1/2)                   */
+    uint32_t State;         /* SUVMP state at HEAD (numeric)            */
+    uint32_t NameLength;    /* name bytes incl. NUL after this header   */
+} OW_SU_TEXT_INFO;
+
+/* SUSCIL buffer operations over bounded SUTF byte strings.
+ * P1 = OW_SU_TEXT_BUFFER_CALL pointer.  Inputs are copied through
+ * kernel buffers with the same VAD containment as every other Ring 3
+ * buffer; outputs are written back truncated to OutCap with OutLen
+ * carrying the full produced length.  Result carries the operation's
+ * scalar answer (collate sign, regex/set/domain boolean). */
+#define OW_SYS_SU_TEXT_BUFFER          0x024U
+#define OW_SU_TEXT_OP_NORMALIZE        1u /* InA SUTF -> NFC SUTF in Out        */
+#define OW_SU_TEXT_OP_COLLATE          2u /* InA vs InB -> Result -1/0/+1       */
+#define OW_SU_TEXT_OP_NAMEDSEQ         3u /* InA name -> sequence SUTF in Out   */
+#define OW_SU_TEXT_OP_REGEX            4u /* InA pattern, InB text -> Result    */
+#define OW_SU_TEXT_OP_SETMATCH         5u /* InA decimal set id, InB text       */
+#define OW_SU_TEXT_OP_DOMAINLABEL      6u /* InA label -> Result boolean        */
+typedef struct _OW_SU_TEXT_BUFFER_CALL {
+    uint32_t Op;
+    uint32_t Reserved;    /* must be 0                                  */
+    uint64_t InA;         /* user/kernel input buffer A                 */
+    uint32_t InALen;
+    uint64_t InB;         /* user/kernel input buffer B (collate/regex) */
+    uint32_t InBLen;
+    uint64_t Out;         /* user/kernel output buffer                  */
+    uint32_t OutCap;
+    uint32_t OutLen;      /* out: full produced length                  */
+    int64_t  Result;      /* out: scalar answer                         */
+} OW_SU_TEXT_BUFFER_CALL;
+
+/* OKTP integration-profile evidence (SUTR-014 KT levels for userspace):
+ * P1 = user output buffer, P2 = capacity bytes.  The buffer receives
+ * this header followed by the OKTP version string (VersionLength bytes
+ * including the NUL).  Returns the total needed
+ * (sizeof(header) + VersionLength), or a negative OW_SYS_VFS_E* code. */
+#define OW_SYS_SU_OKTP                 0x025U
+typedef struct _OW_SU_OKTP_INFO {
+    uint32_t MatrixCount;    /* OKTP matrix entries                  */
+    uint32_t GapCount;       /* documented spec gaps (SUTS-010 et al.) */
+    uint32_t GateCount;      /* mandatory conformance gates          */
+    uint32_t LevelMetMask;   /* bit n = OKTP_LEVEL_KTn met (KT0..KT2) */
+    uint32_t VersionLength;  /* version string bytes incl. NUL       */
+} OW_SU_OKTP_INFO;
+
+/* Kernel locale get/set (SUTS-015 userspace locale service):
+ * P1 = 0 (get) or 1 (set).  Get: P2 = output buffer, P3 = capacity;
+ * writes the current SLDF tag NUL-terminated (truncated to capacity)
+ * and returns the full length including the NUL.  Set: P2 = tag bytes,
+ * P3 = tag length (no NUL required); returns 0 on success. */
+#define OW_SYS_SU_LOCALE               0x026U
+#define OW_SU_LOCALE_GET               0u
+#define OW_SU_LOCALE_SET               1u
+
 typedef struct _OW_SYS_KDB_BRIDGE_CALL {
     uint32_t Magic;              /* OW_SYS_KDB_BRIDGE_MAGIC                   */
     uint32_t Version;            /* OW_SYS_KDB_BRIDGE_VERSION                 */
@@ -130,6 +193,12 @@ OW_STATUS    OwApiCreateFile(const char* Path, uint32_t Attrs);
 OW_STATUS    OwApiWriteFile(const char* Path, const uint8_t* Buffer, uint32_t Size);
 uint32_t     OwApiReadFile(const char* Path, uint8_t* Buffer, uint32_t MaxSize);
 uint64_t     OwApiAlpcCreatePort(const char* Name, bool IsServer);
+OW_STATUS    OwApiSuTextInfo(uint32_t Cp, uint8_t* Out, uint32_t Cap,
+                             uint32_t* OutNeeded);
+OW_STATUS    OwApiSuTextBuffer(OW_SU_TEXT_BUFFER_CALL* Call);
+OW_STATUS    OwApiSuOkTp(uint8_t* Out, uint32_t Cap, uint32_t* OutNeeded);
+OW_STATUS    OwApiSuLocaleGet(char* Out, uint32_t Cap, uint32_t* OutNeeded);
+OW_STATUS    OwApiSuLocaleSet(const char* Tag);
 OW_STATUS    OwApiAlpcSend(uint64_t PortHandle, const void* Data, uint32_t Size);
 OW_STATUS    OwApiAlpcRecv(uint64_t PortHandle, void* Buffer, uint32_t MaxSize, uint32_t* OutSize);
 OW_STATUS    OwApiSetSafePowerOffScreen(bool Enable);

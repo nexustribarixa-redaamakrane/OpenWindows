@@ -124,6 +124,16 @@ void         OwMemSetBootInfo(uint32_t Magic, uint64_t MbiPhys);
 uint64_t     OwMemFirmwareBytes(void);
 uint32_t     OwMemFirmwarePages(void);
 
+/* Direct-RGB linear framebuffer from the multiboot info block, when the
+ * bootloader provided one (type 1).  False on the host harness and on
+ * text-mode boots, where the VGA mirror remains the console sink. */
+bool         OwMemBootFrameBuffer(uint64_t* Addr, uint32_t* Pitch,
+                                  uint32_t* Width, uint32_t* Height,
+                                  uint32_t* Bpp);
+/* Raw Multiboot1 framebuffer type (0=text, 1=direct RGB, 2=indexed),
+ * or 0xFF when the bootloader provided no framebuffer fields. */
+uint32_t     OwMemBootFrameBufferType(void);
+
 /* ---- Per-process address spaces (Phase 2) -------------------------------
  *
  * A PML4 "physical address" here is just the identity-mapped virtual address
@@ -285,7 +295,8 @@ uint32_t     OwMemAuditUserWindow(uint64_t Pml4Phys, OW_VAD_NODE* VadRoot);
 
 /* Default private run size, in 4 KiB frames. */
 #if defined(__aarch64__)
-#define OW_FRAME_RUN_PAGES 2048u
+/* Keep this within the 16MB static frame arena while allowing a few user procs. */
+#define OW_FRAME_RUN_PAGES 512u
 #else
 #define OW_FRAME_RUN_PAGES 64u
 #endif
