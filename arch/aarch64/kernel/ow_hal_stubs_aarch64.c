@@ -39,12 +39,11 @@ bool OwHalGetKdump(void) { return g_a64_kdump; }
 void OwHalSetAutoReboot(bool Enable) { g_a64_auto_reboot = Enable; }
 bool OwHalGetAutoReboot(void) { return g_a64_auto_reboot; }
 
-static void a64_put_hex32(uint32_t v) {
+static void a64_put_hex32_raw(uint32_t v) {
     static const char *hx = "0123456789ABCDEF";
-    char b[11];
-    b[0] = '0'; b[1] = 'x';
-    for (int i = 0; i < 8; i++) b[2 + i] = hx[(v >> ((7 - i) * 4)) & 0xF];
-    b[10] = 0;
+    char b[9];
+    for (int i = 0; i < 8; i++) b[i] = hx[(v >> ((7 - i) * 4)) & 0xF];
+    b[8] = 0;
     OwHalUartWriteString(b);
 }
 
@@ -67,18 +66,24 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
     (void)TelemetryStatus;
     (void)ResetRequested;
     (void)Frame;
+    const char* safe_name = (Name && *Name) ? Name : "UNKNOWN_BANCODE";
+    const char* msg = g_ow_banhammer_messages[Code % OW_BANHAMMER_MSG_COUNT];
     OwHalUartWriteString("\r\nKernel panic - not syncing: ");
-    OwHalUartWriteString(Name ? Name : "(unknown)");
+    OwHalUartWriteString(msg);
     OwHalUartWriteString("\r\nBANcode: B+ U+");
-    a64_put_hex32(Code);
+    a64_put_hex32_raw(Code);
     OwHalUartWriteString(" (");
-    OwHalUartWriteString(Name ? Name : "UNKNOWN_BANCODE");
+    OwHalUartWriteString(safe_name);
     OwHalUartWriteString(")\r\n");
+    OwHalUartWriteString("CPU: 0  Comm: kernel  Not tainted  (OpenWindows/aarch64)\r\n");
     OwHalUartWriteString("Call Trace:\r\n");
     OwHalUartWriteString("  #0  [0x0000000000000000] at arch/aarch64/kernel/ow_hal_stubs_aarch64.c:1:1  OwHalCrashScreenState\r\n");
     OwHalUartWriteString("  #1  [0x0000000000000000] at diag/bancode_krnl.c:1:1  ow_banhammer_handler\r\n");
+    OwHalUartWriteString("  #2  [0x0000000000000000] at bancode/bancode_trap.c:60:1  bancode_trap_dispatch\r\n");
     OwHalUartWriteString("---[ end Kernel panic - not syncing: ");
-    OwHalUartWriteString(Name ? Name : "UNKNOWN_BANCODE");
+    OwHalUartWriteString(safe_name);
+    OwHalUartWriteString(" U+");
+    a64_put_hex32_raw(Code);
     OwHalUartWriteString(" ]---\r\n");
     if (g_a64_auto_reboot) {
         OwHalUartWriteString("[A64-HAL] auto-reboot enabled, issuing PSCI SYSTEM_RESET\r\n");
