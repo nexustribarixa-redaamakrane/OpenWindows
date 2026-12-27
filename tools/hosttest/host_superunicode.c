@@ -170,7 +170,7 @@ int test_superunicode_run(int *out_passed)
         failures += check(sizeof(ow_terminal_font_data) ==
                               ow_terminal_font_size,
                           &passed);
-        failures += check(ow_terminal_font_size == 110720u, &passed);
+        failures += check(ow_terminal_font_size == 114352u, &passed);
         failures += check(suf_validate_header(ow_terminal_font_data,
                                               ow_terminal_font_size,
                                               &font_header) == SUF_OK,
@@ -179,13 +179,13 @@ int test_superunicode_run(int *out_passed)
         failures += check(font_header.version == SUF_VERSION_CURRENT, &passed);
         failures += check((font_header.flags & SUF_FLAG_BOOT_BITMAP) != 0u,
                           &passed);
-        failures += check(font_header.glyph_count == 2688u, &passed);
-        failures += check(font_header.checksum == 0xED7D3D03u, &passed);
+        failures += check(font_header.glyph_count == 2775u, &passed);
+        failures += check(font_header.checksum == 0x8EC5BB0Au, &passed);
         failures += check(font_header.boot_bitmap_width == 8u, &passed);
         failures += check(font_header.boot_bitmap_height == 16u, &passed);
         failures += check(font_header.boot_bitmap_bpp == 1u, &passed);
         failures += check(font_header.boot_bitmap_size ==
-                              2688u * 16u,
+                              2775u * 16u,
                           &passed);
 
         failures += check(font_header.cmap_size %
@@ -193,7 +193,7 @@ int test_superunicode_run(int *out_passed)
                           &passed);
         cmap_count = font_header.cmap_size /
                      (uint32_t)sizeof(suf_cmap_entry_t);
-        failures += check(cmap_count == 3066u, &passed);
+        failures += check(cmap_count == 3172u, &passed);
 
         /* Every cmap key is a SUCS codepoint in the 31-bit SUCS cmap form
          * (no ExtSUCS flag): valid in the SUCS taxonomy, sorted, unique,
@@ -496,7 +496,7 @@ int test_superunicode_run(int *out_passed)
     /* --- The renderer draws the actual SUF bitmap into the framebuffer --- */
     {
         static const uint8_t proof_text[] = "AZ09? ~az";
-        static uint32_t framebuffer[640u * 16u];
+        static uint32_t framebuffer[2775u * 16u];
         const size_t proof_len = sizeof(proof_text) - 1u;
         const uint32_t fg = 0xFF00FF00u;
         const uint32_t bg = 0xFF000000u;
@@ -772,7 +772,7 @@ int test_superunicode_run(int *out_passed)
 
     /* --- SCP inline formatting + styled rendering ----------------------- */
     {
-        static uint32_t styled_fb[640u * 16u];
+        static uint32_t styled_fb[2775u * 16u];
         const scts_plane_t *plane;
         uint8_t directive[8];
         size_t directive_len;
@@ -867,26 +867,26 @@ int test_superunicode_run(int *out_passed)
 
     /* --- SCP glyphs render directly to framebuffer (font path) ---------- */
     {
-        static uint32_t scp_fb[64u * 16u];
+        static uint32_t scp_fb[2775u * 16u];
         size_t k;
         bool any_ink = false;
-        for (k = 0u; k < 64u * 16u; k++) scp_fb[k] = 0x00000000u;
+        for (k = 0u; k < 2775u * 16u; k++) scp_fb[k] = 0x00000000u;
         failures += check(OwSuperUnicodeRenderGlyphToFb(
                               SUCS_BANCODE_RANGE_MIN,
                               scp_fb, 64u, 16u, 64u, 0u, 0u,
                               0xFFFFFFFFu, 0x00000000u), &passed);
-        for (k = 0u; k < 64u * 16u; k++) {
+        for (k = 0u; k < 2775u * 16u; k++) {
             if (scp_fb[k] == 0xFFFFFFFFu) { any_ink = true; break; }
         }
         failures += check(any_ink, &passed);
         /* A defined SDF directive also renders as a VGA control picture. */
-        for (k = 0u; k < 64u * 16u; k++) scp_fb[k] = 0x00000000u;
+        for (k = 0u; k < 2775u * 16u; k++) scp_fb[k] = 0x00000000u;
         any_ink = false;
         failures += check(OwSuperUnicodeRenderGlyphToFb(
                               SUAS_SDF_DIR_BLOCK + 1u /* SCP_DIR_LTR */,
                               scp_fb, 64u, 16u, 64u, 0u, 0u,
                               0xFFFFFFFFu, 0x00000000u), &passed);
-        for (k = 0u; k < 64u * 16u; k++) {
+        for (k = 0u; k < 2775u * 16u; k++) {
             if (scp_fb[k] == 0xFFFFFFFFu) { any_ink = true; break; }
         }
         failures += check(any_ink, &passed);
@@ -1318,7 +1318,7 @@ int test_superunicode_run(int *out_passed)
 
     /* --- Bidi visual reordering in the renderer (SDF) --------------------- */
     {
-        static uint32_t bidi_fb[640u * 16u];
+        static uint32_t bidi_fb[2775u * 16u];
         uint8_t stream[32];
         size_t stream_len = 0u;
         const uint8_t *glyph_alef;

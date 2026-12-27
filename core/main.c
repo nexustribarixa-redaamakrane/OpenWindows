@@ -437,10 +437,13 @@ static OW_PROCESS_OBJECT* boot_launch_init(const char* image_name,
     return oproc;
 }
 
-/* Canonical shared kernel entry.  `_start` (x86-64 link entry, and AArch64
- * boot) transfers here; this is NOT a separate implementation. */
+/* Canonical shared kernel entry.  `_start` (x86-64 link entry) bridges to the
+ * portable OwKernelMain().  AArch64 full boot provides its own `_start` in
+ * arch/aarch64/boot/boot_aarch64_full.S and calls OwKernelMain() directly. */
 void OwKernelMain(void);   /* fwd */
+#if !defined(__aarch64__)
 void _start(void) { OwKernelMain(); }
+#endif
 
 void OwKernelMain(void) {
     /* Pin the boot monitor; the log console lives below it */
@@ -451,9 +454,33 @@ void OwKernelMain(void) {
     boot_begin("HAL Init");
     OwHalInitialize();
     OwHalIdtInit(0x08U);
+    /* Bind a bootloader-provided linear framebuffer (Multiboot1 type 1)
+     * as the SCTS physical sink; without one the VGA text mirror stays
+     * the declared lossy L0 presentation. */
+    {
+        uint64_t fb_addr = 0;
+        uint32_t fb_pitch = 0, fb_w = 0, fb_h = 0, fb_bpp = 0;
+        if (OwMemBootFrameBuffer(&fb_addr, &fb_pitch, &fb_w, &fb_h,
+                                 &fb_bpp) && fb_bpp == 32u) {
+            OwSuperUnicodeBindFramebuffer(
+                (uint32_t *)(uintptr_t)fb_addr, fb_w, fb_h, fb_pitch);
+            km_line(0x0B, "[FB]", "linear framebuffer %ux%u pitch %u bound "
+                    "as SCTS console sink", fb_w, fb_h, fb_pitch);
+        } else {
+            km_line(0x08, "[FB]", "no linear framebuffer from bootloader "
+                    "(multiboot type %u); VGA text mirror is the sink",
+                    OwMemBootFrameBufferType());
+        }
+    }
+#if defined(__aarch64__)
+    km_line(0x0B, "[HAL]", "console: PL011 UART (AArch64 virt)");
+    km_line(0x0B, "[HAL]", "interrupts: GICv2 + VBAR_EL1 vectors");
+    km_line(0x0B, "[HAL]", "timer: ARM generic timer (CNTP) ~1000 Hz");
+#else
     km_line(0x0B, "[HAL]", "console: VGA text 80x25 @ 0xB8000 (row 0-24)");
     km_line(0x0B, "[HAL]", "uart0: COM1 @ 0x3F8, 115200 baud 8N1");
     km_line(0x0B, "[HAL]", "timer: 8254 PIT ~1000 Hz, monotonic clock armed");
+#endif
     km_line(0x0B, "[TIME]", "64-bit monotonic time (uint64 ms) - no Y2K38 overflow");
     boot_diag_done(1, OW_C_HAL_INITIALIZED, "HAL Init", 1);
 
@@ -551,6 +578,54 @@ void OwKernelMain(void) {
                 km_line(0x0C, "[SUCS]", "codec self-test FAILED - integrity compromised");
             }
             km_line(0x0D, "[SUCS]", "mode switch committed at boot");
+
+            /* SUTR-014 OKTP: report the OpenWindows text integration profile
+             * version, the KT-0 level, and run the citation/level verification
+             * gate so the boot log records the integration state. */
+            ow_kprintf("[OKTP] %s\r\n", OwSuperUnicodeOkTpVersion());
+            if (OwSuperUnicodeOkTpLevelMet(OKTP_LEVEL_KT0)) {
+                km_line(0x0D, "[OKTP]", "profile KT-0 (encoding only) met");
+            } else {
+                km_line(0x0C, "[OKTP]", "profile KT-0 not met");
+            }
+            {
+                const char *oktp_bad_doc = (const char *)0;
+                size_t   oktp_bad_index = 0u;
+                oktp_status_t oktp_st = OwSuperUnicodeOkTpVerify(
+                    &oktp_bad_doc, &oktp_bad_index);
+                if (oktp_st == OKTP_OK) {
+                    km_line(0x0D, "[OKTP]", "OKTP citation/level verification passed");
+                } else {
+                    km_line(0x0C, "[OKTP]", "OKTP verification FAILED (%s at %u)",
+                            OwSuperUnicodeOkTpStatusName(oktp_st),
+                            (unsigned)oktp_bad_index);
+                }
+            }
+
+            /* STRATA/SUVMP: the repertoire stratum is versioned data, not
+             * a stability freeze.  The 0.1.0 baseline was committed during
+             * SuperUnicode initialization; console and font lookups resolve
+             * codepoints against HEAD through it. */
+            ow_kprintf("[STRATA] %s stratum ready=%u sucd=%u head=0x%llX\r\n",
+                       OwSuperUnicodeStdicVersion(),
+                       OwSuperUnicodeStrataReady() ? 1u : 0u,
+                       OwSuperUnicodeSucdReady() ? 1u : 0u,
+                       (unsigned long long)OwSuperUnicodeStrataHeadRev());
+            km_line(0x0D, "[STRATA]", "SUVMP baseline SuperUnicode 0.1.0 committed");
+
+            /* SKTC mandatory conformance gate (SUAS-022): the SuperUnicode
+             * phase only reports success when every recorded check and
+             * the SKTC completion pass. */
+            {
+                int gate_ok = OwSuperUnicodeConformanceGate() ? 1 : 0;
+                if (gate_ok) {
+                    km_line(0x0D, "[SKTC]", "SuperUnicode conformance gate passed");
+                } else {
+                    km_line(0x0C, "[SKTC]", "SuperUnicode conformance gate FAILED");
+                }
+                ok4b = ok4b && gate_ok;
+            }
+
             boot_diag_done(4, ok4b ? OW_SUCCESS : OW_B_SENTINEL_INTEGRITY_FAIL,
                            "SuperUnicode", ok4b);
         }
@@ -665,6 +740,15 @@ void OwKernelMain(void) {
         boot_begin("VFS Primary");
         {
             int okv = ow_status_success(OwVfsMountPrimary());
+            /* STRATA stratum persistence: restore the versioned repertoire
+             * state committed on a previous boot, if one was saved. */
+            if (okv) {
+                if (OwSuperUnicodeStrataLoad()) {
+                    km_line(0x0D, "[STRATA]", "persisted stratum loaded from volume");
+                } else {
+                    ow_kprintf("[STRATA] no persisted stratum; SuperUnicode 0.1.0 baseline in use\r\n");
+                }
+            }
             km_line(0x0A, "[VFS]", "OWFS: primary database mounted");
             km_line(0x0A, "[VFS]", "journal: initialized");
             boot_diag_done(5, okv ? OW_C_VFS_PRIMARY_MOUNTED : (OW_STATUS)0,
@@ -717,13 +801,23 @@ void OwKernelMain(void) {
      * damaged orchestrator on a volume that still holds a rescue shell is a
      * degraded machine, and panicking there would throw away the tool meant to
      * fix it. */
+    OW_STATUS ramfs_st = OW_ERR_NOT_FOUND;
     if (OwRunlevelRequires(OW_RUNLVL_F_OWINIT)) {
         OW_USERSPACE_PROBE probe;
         OW_USERSPACE_STATE  ustate;
 
         {
             extern OW_STATUS OwInitRamfsInitialize(void);
-            (void)OwInitRamfsInitialize();
+            ramfs_st = OwInitRamfsInitialize();
+            if (ramfs_st == OW_ERR_UNSUPPORTED) {
+                km_line(0x0E, "[INITRAMFS]", "owinitramfs.owx.gz present but unsupported; continuing with volume init discovery");
+            } else if (ramfs_st == OW_ERR_NOT_FOUND) {
+                km_line(0x07, "[INITRAMFS]", "no owinitramfs image; continuing with volume init discovery");
+            } else if (ramfs_st == OW_SUCCESS) {
+                km_line(0x0A, "[INITRAMFS]", "owinitramfs.owx started as early boot stage");
+            } else {
+                km_line(0x0E, "[INITRAMFS]", "initramfs init returned error; continuing with volume init discovery");
+            }
         }
         boot_begin("owinit");
         OwDiskProbeUserspace(&probe);
@@ -776,10 +870,9 @@ void OwKernelMain(void) {
             }
 #if defined(__aarch64__)
             /* AArch64: x86 OWX images are not loadable here. Seed real AArch64
-             * owinitv/owrs (source-built, dev-signed) and re-probe so the normal
-             * emergency handoff can run after CIS. */
-            boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
-            km_line(0x0E, "[OWINIT]", "AArch64: seeding native owinitv/owrs and re-probing");
+             * owinitv/owrs/owsh (source-built, dev-signed) and re-probe so the
+             * normal emergency handoff can run after CIS. */
+            km_line(0x0E, "[OWINIT]", "AArch64: seeding native owinitv/owrs/owsh and re-probing");
             {
                 extern OW_STATUS ow_aarch64_seed_owx_init(void);
                 (void)ow_aarch64_seed_owx_init();
@@ -793,7 +886,11 @@ void OwKernelMain(void) {
                 if (ustate == OW_USERSPACE_EMERGENCY) {
                     km_line(0x0E, "[OWINIT]", "state EMERGENCY: AArch64 owinitv.owx is PID 1");
                 } else {
-                    km_line(0x0C, "[OWINIT]", "AArch64: no usable native emergency userspace");
+                    boot_diag_failed(52, OW_B_OWINIT_MISSING, "owinit");
+                    OwDiagBanHammer(OW_B_OWINIT_MISSING, "userspace",
+                                    "owinit.owx missing or unusable and no usable "
+                                    "AArch64 emergency userspace (owinitv.owx/owrs.owx)");
+                    ow_hlt_loop();
                 }
             }
 #else
@@ -974,7 +1071,9 @@ void OwKernelMain(void) {
      * userspace and spawns owrs through OW_SYS_PS_SPAWN_OWX, which is a user
      * mode program doing a user mode thing, over the same loader and the same
      * OWFS path the kernel just used. */
-    if (OwRunlevelRequires(OW_RUNLVL_F_OWINIT)) {
+    if (OwRunlevelRequires(OW_RUNLVL_F_OWINIT) && ramfs_st == OW_SUCCESS) {
+        km_line(0x0A, "[OWINIT]", "init handled by owinitramfs.owx; skipping normal init handoff");
+    } else if (OwRunlevelRequires(OW_RUNLVL_F_OWINIT)) {
         const char* init_image = (g_System.UserspaceState == OW_USERSPACE_PRIMARY)
                                    ? OW_INIT_EXEC_NAME
                                    : OW_INITV_EXEC_NAME;
@@ -1117,8 +1216,20 @@ void OwKernelMain(void) {
         OwUmLaunchHello();
     }
 
+#if defined(__aarch64__)
+    /* When AArch64 userspace shell/init is active, do not run the Ring-0 debug
+     * shell: it competes with OWRS/OWSH on the same UART console. */
+    if (g_System.UserspaceState == OW_USERSPACE_ABSENT) {
+        OwShellInitialize();
+        OwShellRun();
+    } else {
+        ow_kprintf("[BOOT] AArch64: userspace shell active; Ring-0 debug shell disabled.\r\n");
+        for (;;) { __asm__ volatile("wfi" ::: "memory"); }
+    }
+#else
     OwShellInitialize();
     OwShellRun();
+#endif
 
     /* Shutdown: run the OpenWindows-Essentials rc.d shutdown sequence and
      * issue a software ACPI S5 power-off. Falls through to the halt fallback

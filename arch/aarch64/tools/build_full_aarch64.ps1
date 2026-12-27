@@ -25,20 +25,26 @@ $owe          = Join-Path $SIB 'OpenWindows-Essentials'
 $genA         = Join-Path $SrcRoot 'build-cmake4\generated'
 $genB         = Join-Path $SrcRoot 'build-generated\generated'
 
-$flags = @(
-  '--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie',
-  '-nostdlib','-std=c99','-O1','-mgeneral-regs-only','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64',
+$incs = @(
   "-I$SrcRoot\inc","-I$SrcRoot\inc\bancode","-I$SrcRoot\bancode","-I$SrcRoot\arch\aarch64\include","-I$SrcRoot\arch\aarch64\include\freestanding",
   "-I$superunicode\include","-I$superunicode\sust\include","-I$superunicode\sutf\include",
-  "-I$superunicode\suf\include","-I$superunicode\superunicode_extended\include",
+  "-I$superunicode\suf\include","-I$superunicode\superunicode\include","-I$superunicode\superunicode_extended\include",
   "-I$superunicode\sust\include\sust","-I$superunicode\include\sust","-I$superunicode\include\sutf","-I$superunicode\suf\include\suf",
   "-I$vipDir","-I$ows\common\include","-I$ows\owfs\include","-I$ows\usfs\include",
   "-I$genA","-I$genB","-I$owe\vendor\superunicode\suf\include"
 )
+$flags = @(
+  '--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie',
+  '-nostdlib','-std=c99','-O1','-mgeneral-regs-only','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64','-DCIS_DEV_TRUST'
+) + $incs
+$flagsAsm = @(
+  '--target=aarch64-none-elf','-ffreestanding','-fno-stack-protector','-fno-pic','-fno-pie',
+  '-nostdlib','-mstrict-align','-DOW_ARCH=OW_ARCH_AARCH64','-DCIS_DEV_TRUST'
+) + $incs
 
 function Get-CFiles([string]$path, [switch]$recurse) {
   if (-not (Test-Path $path)) { return @() }
-  $gci = if ($recurse) { Get-ChildItem -Recurse -Include *.c -Path $path -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\b(suf_builder|suf_conv|extsucs_ucd_names)\b' -and $_.FullName -notmatch '\\(build|build-[^\\]*|tests?|test|compat|unified|tools|examples|benchmark|template|sdk|plugin)\\' } }
+  $gci = if ($recurse) { Get-ChildItem -Recurse -Include *.c -Path $path -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\b(suf_builder|suf_conv|extsucs_ucd_names)\b' -and $_.FullName -notmatch '\\(build|build-[^\\]*|tests?|test|compat|unified|tools|examples|benchmark|template|sdk|plugin)\\' -and $_.FullName -notmatch '\\ow_mem\.c$' -and $_.FullName -notmatch '\\ow_htl\.c$' } }
          else          { Get-ChildItem -Include *.c -Path $path -ErrorAction SilentlyContinue }
   return @($gci | ForEach-Object { $_.FullName })
 }
@@ -64,8 +70,10 @@ $arch = @(
   (Join-Path $SrcRoot 'arch\aarch64\ps\switch_aarch64.S'),
   (Join-Path $SrcRoot 'arch\aarch64\mm\mmu_aarch64.c'),
   (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_arch64_full_main.c'),
+  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_aarch64_bringup_init.c'),
   (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_string_aarch64.c'),
   (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_irq_backend_aarch64.c'),
+  (Join-Path $SrcRoot 'arch\aarch64\kernel\ow_softfloat_stubs.c'),
   (Join-Path $SrcRoot 'arch\aarch64\hal\ow_aarch64_exc.c'),
   (Join-Path $SrcRoot 'hal\htl_aarch64.c')
 ) | Where-Object { Test-Path $_ }
@@ -75,22 +83,17 @@ foreach ($p in @(
   (Join-Path $superunicode 'src'),
   (Join-Path $superunicode 'sutf\src'),
   (Join-Path $superunicode 'sust\src'),
-  (Join-Path $superunicode 'suf\src')
-)) { foreach ($f in (Get-CFiles $p -recurse)) { $sib.Add($f) } }
-
-foreach ($f in (Get-CFiles (Join-Path $superunicode 'superunicode_extended') -recurse)) { $sib.Add($f) }
-
-foreach ($f in @(
-  (Join-Path $superunicode 'sutf\src\sucs_mode.c'),
-  (Join-Path $superunicode 'sutf\src\sutf8.c'),
-  (Join-Path $vipDir 'univip_fvip.c')
-)) { if (Test-Path $f) { $sib.Add($f) } }
-
-foreach ($sd in @(
+  (Join-Path $superunicode 'suf\src'),
+  (Join-Path $superunicode 'superunicode\src'),
+  (Join-Path $superunicode 'superunicode_extended\src'),
   (Join-Path $ows 'common\src'),
   (Join-Path $ows 'owfs\src'),
   (Join-Path $ows 'usfs\src')
-)) { foreach ($f in (Get-CFiles $sd)) { $sib.Add($f) } }
+)) { foreach ($f in (Get-CFiles $p -recurse)) { $sib.Add($f) } }
+
+foreach ($f in @(
+  (Join-Path $vipDir 'univip_fvip.c')
+)) { if (Test-Path $f) { $sib.Add($f) } }
 
 $all = New-Object System.Collections.Generic.List[string]
 foreach ($f in $kernelOut) { if ($f) { $all.Add($f) } }
@@ -108,7 +111,8 @@ foreach ($s in $all) {
   $n++
   $o = Join-Path $objDir ("o{0}.o" -f $n)
   # extension-aware: .S via clang, .c via clang; capture error, never hide.
-  $err = & $Clang @flags -c $s -o $o 2>&1
+  $useFlags = if ($s -match '\.(S|s)$') { $flagsAsm } else { $flags }
+  $err = & $Clang @useFlags -c $s -o $o 2>&1
   if ($LASTEXITCODE -ne 0) {
     $failed.Add($s)
     Write-Host ("CFAIL {0}`n      {1}" -f $s, (($err | Select-Object -First 2) -join "`n      "))

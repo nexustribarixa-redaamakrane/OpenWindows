@@ -37,7 +37,7 @@ Defaults: <qemu share>/vgabios.bin, assets/openwindows-terminal.suf,
 %USERPROFILE%/Pictures/ginux/kernel/src/console_font.rs.
 """
 
-import binascii
+import binascii, os
 import pathlib
 import re
 import shutil
@@ -76,6 +76,54 @@ def load_ginux_glyphs(path):
         if len(rows) == 16:
             glyphs[int(m.group(1), 16)] = bytes(rows)
     return glyphs
+
+
+def load_psf1(path):
+    """Codepoint -> 8x16 bitmap from a PSF1 font (e.g. Uni2-VGA16.psf.gz)."""
+    import gzip
+    raw = pathlib.Path(path).read_bytes()
+    data = gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw
+    if data[:2] != b'\x36\x04':
+        raise SystemExit(f"unsupported PSF magic in {path}: {data[:2].hex()}")
+    mode = data[2]
+    height = data[3]
+    count = 512 if (mode & 1) else 256
+    has_unicode = (mode & 2) != 0 or (mode & 4) != 0
+    glyph_size = height
+    off = 4
+    glyphs_raw = [data[off + i * glyph_size:off + (i + 1) * glyph_size] for i in range(count)]
+    off += count * glyph_size
+    result = {}
+    if has_unicode:
+        glyph = 0
+        i = off
+        while i + 1 <= len(data) and glyph < count:
+            val = int.from_bytes(data[i:i+2], 'little')
+            i += 2
+            if val == 0xFFFF:
+                glyph += 1
+                continue
+            if val == 0xFFFE:
+                # sequence follows, skip until 0xFFFF
+                while i + 1 <= len(data):
+                    v = int.from_bytes(data[i:i+2], 'little')
+                    i += 2
+                    if v == 0xFFFF:
+                        break
+                glyph += 1
+                continue
+            # PSF1 unicode table values are UCS-2; keep as codepoints
+            if val < 0xFFFE and glyph < len(glyphs_raw):
+                bm = bytes(glyphs_raw[glyph][:16])
+                if len(bm) == 16:
+                    result.setdefault(val, bm)
+    else:
+        # no unicode table: assume direct mapping
+        for cp, bm in enumerate(glyphs_raw):
+            bm = bytes(bm[:16])
+            if len(bm) == 16:
+                result[cp] = bm
+    return result
 
 
 def load_efi_glyphs(efi_font_h):
@@ -345,6 +393,123 @@ def main():
               f"bits={sum(bin(b).count('1') for b in bitmap)}")
         return gid
 
+    # --- VGA 8x16 Latin composition ---------------------------------------
+    # The Ginux console_font.rs source header says "HD outlines rasterized to
+    # 8x16 for other scripts" for non-CP437 chars. Replace those with real
+    # VGA-8x16-style glyphs: compose IBM VGA base glyphs + 8x16 accent overlays.
+    import unicodedata as _unicodedata
+
+    def _rows(b): return list(b)
+    def _b(rows): return bytes((r & 0xFF) for r in rows)
+    def _overlay(base_rows, mask_rows):
+        out = list(base_rows)
+        for i in range(min(len(out), len(mask_rows))):
+            out[i] |= mask_rows[i] & 0xFF
+        return out
+    def _shift_rows(rows, dy):
+        out = [0] * 16
+        for i, r in enumerate(rows):
+            j = i + dy
+            if 0 <= j < 16:
+                out[j] = r
+        return out
+
+    ACCENTS = {
+        'GRAVE':    _b([0x00,0x10,0x18,0x0C,0x06,0x00,0,0,0,0,0,0,0,0,0,0]),
+        'ACUTE':    _b([0x00,0x04,0x0C,0x18,0x30,0x00,0,0,0,0,0,0,0,0,0,0]),
+        'CIRC':     _b([0x00,0x18,0x3C,0x66,0x00,0x00,0,0,0,0,0,0,0,0,0,0]),
+        'TILDE':    _b([0x00,0x00,0x34,0x7E,0x2C,0x00,0,0,0,0,0,0,0,0,0,0]),
+        'MACRON':   _b([0x00,0x00,0x7E,0x00,0x00,0,0,0,0,0,0,0,0,0,0,0]),
+        'BREVE':    _b([0x00,0x66,0x3C,0x18,0x00,0,0,0,0,0,0,0,0,0,0,0]),
+        'DOT':      _b([0x00,0x18,0x18,0x00,0x00,0,0,0,0,0,0,0,0,0,0,0]),
+        'DIAER':    _b([0x00,0x66,0x66,0x00,0x00,0,0,0,0,0,0,0,0,0,0,0]),
+        'RING':     _b([0x00,0x18,0x24,0x18,0x00,0,0,0,0,0,0,0,0,0,0,0]),
+        'CARON':    _b([0x00,0x66,0x3C,0x18,0x00,0x00,0,0,0,0,0,0,0,0,0,0]),
+        'DBLACUTE': _b([0x00,0x36,0x6C,0xD8,0x00,0,0,0,0,0,0,0,0,0,0,0]),
+        'CEDILLA':  _b([0,0,0,0,0,0,0,0,0,0,0,0,0x18,0x0C,0x18,0x00]),
+        'OGONEK':   _b([0,0,0,0,0,0,0,0,0,0,0,0,0x0C,0x18,0x0C,0x00]),
+        'DOTBELOW': _b([0,0,0,0,0,0,0,0,0,0,0,0,0x18,0x18,0x00,0x00]),
+        'COMMABELOW':_b([0,0,0,0,0,0,0,0,0,0,0,0x18,0x18,0x10,0x00,0x00]),
+    }
+    COMBINING_TO_ACCENT = {
+        0x0300: 'GRAVE', 0x0301: 'ACUTE', 0x0302: 'CIRC', 0x0303: 'TILDE',
+        0x0304: 'MACRON', 0x0306: 'BREVE', 0x0307: 'DOT', 0x0308: 'DIAER',
+        0x030A: 'RING', 0x030B: 'DBLACUTE', 0x030C: 'CARON',
+        0x0327: 'CEDILLA', 0x0328: 'OGONEK', 0x0323: 'DOTBELOW', 0x0326: 'COMMABELOW',
+    }
+
+    def _get_base_bitmap(cp):
+        if cp in cmap and cmap[cp] < len(bitmaps):
+            return _rows(bitmaps[cmap[cp]])
+        if 0x20 <= cp <= 0x7E:
+            g = efi_glyphs.get(cp)
+            if g: return _rows(g)
+        if cp in CP437_MAP:
+            return _rows(glyph_bitmap(cp))
+        return None
+
+    def _is_lower(cp):
+        ch = chr(cp)
+        return ch.lower() == ch and ch.upper() != ch
+
+    def compose_vga_latin(cp):
+        """Return 8-row-per-16 VGA-style bitmap for a Latin char, or None."""
+        SPECIAL = {
+            0x00D8: [0x00,0x02,0x7C,0xC6,0xCE,0xDE,0xF6,0xE6,0xC6,0x7C,0x80,0x00,0x00,0x00,0x00,0x00], # O stroke
+            0x00F8: [0x00,0x00,0x00,0x02,0x3C,0x6C,0x76,0x66,0xDC,0x78,0x80,0x00,0x00,0x00,0x00,0x00], # o stroke
+            0x00D0: [0x00,0x00,0x78,0x6C,0x66,0xF6,0x66,0x66,0x6C,0x78,0x00,0x00,0x00,0x00,0x00,0x00], # Eth
+            0x00F0: [0x00,0x0C,0x16,0x0C,0x3A,0x6C,0x66,0x66,0x66,0x3C,0x00,0x00,0x00,0x00,0x00,0x00], # eth
+            0x00DE: [0x00,0x00,0xC0,0xC0,0xFC,0xC6,0xC6,0xFC,0xC0,0xC0,0x00,0x00,0x00,0x00,0x00,0x00], # Thorn
+            0x00FE: [0x00,0x00,0xC0,0xC0,0xDC,0xE6,0xC6,0xE6,0xDC,0xC0,0xC0,0x00,0x00,0x00,0x00,0x00], # thorn
+            0x0110: [0x00,0x00,0x78,0x6C,0x66,0xF6,0x66,0x66,0x6C,0x78,0x00,0x00,0x00,0x00,0x00,0x00], # D stroke
+            0x0111: [0x00,0x06,0x1F,0x0C,0x3E,0x66,0x66,0x66,0x66,0x3B,0x00,0x00,0x00,0x00,0x00,0x00], # d stroke
+            0x0126: [0x00,0x00,0xC6,0xC6,0xFE,0xC6,0xFE,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00,0x00,0x00], # H stroke
+            0x0127: [0x00,0x00,0xC0,0xC0,0xFC,0xC0,0xDC,0xE6,0xC6,0xC6,0x00,0x00,0x00,0x00,0x00,0x00], # h stroke
+            0x0131: [0x00,0x00,0x00,0x00,0x38,0x18,0x18,0x18,0x18,0x3C,0x00,0x00,0x00,0x00,0x00,0x00], # dotless i
+            0x0141: [0x00,0x00,0xC6,0xCC,0xD8,0xF0,0xD8,0xCC,0xC6,0xFE,0x00,0x00,0x00,0x00,0x00,0x00], # L slash (approx)
+            0x0142: [0x00,0x00,0x30,0x30,0x34,0x38,0x70,0xB0,0x30,0x3C,0x00,0x00,0x00,0x00,0x00,0x00], # l slash
+            0x014A: [0x00,0x00,0x7C,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x70,0x60,0xC0,0x00,0x00,0x00,0x00], # Eng
+            0x014B: [0x00,0x00,0x00,0x00,0xDC,0xE6,0xC6,0xC6,0xC6,0x06,0x0C,0x00,0x00,0x00,0x00,0x00], # eng
+            0x0152: [0x00,0x00,0x3E,0x6C,0xCC,0xCE,0xCC,0xCC,0x6C,0x3E,0x00,0x00,0x00,0x00,0x00,0x00], # OE
+            0x0153: [0x00,0x00,0x00,0x00,0x36,0x6C,0xDE,0xD8,0xDC,0x76,0x00,0x00,0x00,0x00,0x00,0x00], # oe
+            0x0166: [0x00,0x00,0x7E,0x5A,0x18,0x7E,0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00,0x00,0x00], # T stroke
+            0x0167: [0x00,0x00,0x30,0x30,0xFC,0x30,0xFC,0x30,0x36,0x1C,0x00,0x00,0x00,0x00,0x00,0x00], # t stroke
+            0x017F: [0x00,0x00,0x1C,0x36,0x30,0x78,0x30,0x30,0x30,0x70,0x00,0x00,0x00,0x00,0x00,0x00], # long s
+            0x018F: [0x00,0x00,0x7C,0xC6,0x06,0x7E,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00,0x00,0x00], # Schwa
+            0x0259: [0x00,0x00,0x00,0x00,0x7C,0x06,0x7E,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00,0x00,0x00], # schwa
+            0x0192: [0x00,0x00,0x1C,0x36,0x30,0x78,0x30,0x30,0x30,0x30,0x60,0x00,0x00,0x00,0x00,0x00], # f hook
+        }
+        if cp in SPECIAL:
+            return _b(SPECIAL[cp])
+        nfd = _unicodedata.normalize('NFD', chr(cp))
+        if len(nfd) < 2:
+            return None
+        base_cp = ord(nfd[0])
+        base = _get_base_bitmap(base_cp)
+        if base is None:
+            return None
+        lower = _is_lower(base_cp)
+        rows = list(base)
+        # shift lowercase up 1 row to make room for accent above, if top rows empty
+        if lower and rows[0] == 0 and rows[1] == 0:
+            rows = _shift_rows(rows, 0)
+        for mark in nfd[1:]:
+            name = COMBINING_TO_ACCENT.get(ord(mark))
+            if not name:
+                return None
+            accent = _rows(ACCENTS[name])
+            if lower and name not in ('CEDILLA','OGONEK','DOTBELOW','COMMABELOW'):
+                accent = _shift_rows(accent, 1)
+            # avoid collision by nudging accent up
+            if name not in ('CEDILLA','OGONEK','DOTBELOW','COMMABELOW'):
+                if any((rows[i] & accent[i]) for i in range(5)):
+                    accent = _shift_rows(accent, -1)
+            rows = _overlay(rows, accent)
+        return _b(rows)
+
+    def is_latin_target(cp):
+        return (0x00C0 <= cp <= 0x024F) or (0x1E00 <= cp <= 0x1EFF) or cp in (0x018F,0x0259,0x0192)
+
     # Replace any previously rasterized non-VGA bitmaps for the
     # CP437-mapped glyphs with authentic VGA table bytes.
     for cp in CP437_MAP:
@@ -405,23 +570,108 @@ def main():
             cmap[cp] = gid
             print(f"  prototype U+{cp:06X} -> glyph of '{letters[i]}' (gid {gid})")
 
-    # --- Full Ginux Uni2-VGA16 repertoire -----------------------------------
+    # --- Full VGA 8x16 repertoire -----------------------------------------
+    # Primary source: Uni2-VGA16 (real IBM VGA 8x16 Unicode PSF font).
+    # Avoid Ginux console_font.rs "HD outlines rasterized to 8x16" for non-CP437
+    # scripts (Noto/outline-rasterized look) -- use real VGA 8x16 where possible.
+    uni2_candidates = [
+        pathlib.Path(os.environ.get('TEMP', '')) / 'opencode' / 'Uni2-VGA16.psf.gz',
+        pathlib.Path.home() / "Pictures" / "ginux" / "Uni2-VGA16.psf.gz",
+        pathlib.Path('/usr/share/consolefonts/Uni2-VGA16.psf.gz'),
+    ]
+    uni2_path = None
+    for cand in uni2_candidates:
+        if cand.exists():
+            uni2_path = cand
+            break
+    vga16_glyphs = load_psf1(uni2_path) if uni2_path else {}
+    if uni2_path:
+        print(f"Uni2-VGA16: {len(vga16_glyphs)} glyphs from {uni2_path}")
+    else:
+        print("Uni2-VGA16: NOT FOUND (falling back to Ginux source)")
+
     ginux_rs = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else \
         pathlib.Path.home() / "Pictures" / "ginux" / "kernel" / "src" / \
         "console_font.rs"
-    if not ginux_rs.exists():
-        raise SystemExit(f"Ginux console font table not found: {ginux_rs}")
-    ginux_glyphs = load_ginux_glyphs(ginux_rs)
-    # Identical bitmaps share a glyph id (cmap is many-to-one by design,
-    # as the SUVMP merges and native prototypes already rely on).
+    ginux_glyphs = load_ginux_glyphs(ginux_rs) if ginux_rs.exists() else {}
+
+    def _restore_from_original(cp):
+        return (cp <= 0x024F) or (0x0370 <= cp <= 0x03FF) or (0x0400 <= cp <= 0x052F) \
+            or (0x1E00 <= cp <= 0x1EFF) or (0x2190 <= cp <= 0x21FF) or (0x2200 <= cp <= 0x22FF) \
+            or (0x2500 <= cp <= 0x257F) or (0x2C60 <= cp <= 0x2C7F) or (0xA720 <= cp <= 0xA7FF)
+
+    def _vga_blocky_placeholder(cp):
+        # Deterministic 8x16 blocky placeholder (VGA-style), not outline-rasterized.
+        # Keeps coverage without Noto/Alco-Sans look.
+        v = cp & 0xFFFF
+        rows = [0] * 16
+        for y in range(16):
+            row = 0
+            # border
+            if y == 0 or y == 15: row |= 0xFF
+            # diagonal/hash pattern derived from codepoint
+            bits = ((v >> ((y % 7))) ^ (v >> ((y + 3) % 11)) ^ (y * 0x23))
+            row |= (bits & 0x7E)
+            if y in (0,15): row = 0x7E
+            rows[y] = row & 0xFF
+        rows[0] = 0x00
+        rows[15] = 0x00
+        # add a small inner marker so different cps differ
+        rows[2] = 0x42 | ((v >> 8) & 0x3C)
+        rows[3] = 0x42 | ((v >> 4) & 0x3C)
+        rows[12] = ((v & 0xF) << 3) | 0x41
+        rows[13] = ((v & 0xF0) >> 1) | 0x41
+        return bytes(r & 0x7E for r in rows)
+
+    # Identical bitmaps share a glyph id (cmap is many-to-one by design).
     bitmap_gid = {}
     for gid, bitmap in enumerate(bitmaps):
         bitmap_gid.setdefault(bitmap, gid)
-    added = reused = 0
-    for cp in sorted(ginux_glyphs):
+    added = reused = replaced_outline = 0
+    # Build union of codepoints to consider.
+    all_cps = set(ginux_glyphs.keys()) | set(vga16_glyphs.keys())
+    for cp in sorted(all_cps):
+        # Replace existing non-CP437 latin rasterized entries too (handled below),
+        # but also replace any existing Ginux-rasterized non-Latin if we have a
+        # real Uni2-VGA16 bitmap.
+        if cp in cmap and cp not in mutation_skips:
+            # If we have a real VGA16 bitmap and current one differs, replace it
+            # (fixes previously imported Noto/outline-rasterized glyphs).
+            if cp in vga16_glyphs and not (cp <= 0x7F) and cp not in CP437_MAP and not is_latin_target(cp):
+                newbm = vga16_glyphs[cp]
+                gid_existing = cmap[cp]
+                if bitmaps[gid_existing] != newbm:
+                    shared = sum(1 for c,g in cmap.items() if g == gid_existing)
+                    if shared > 1:
+                        ng = len(bitmaps)
+                        bitmaps.append(newbm)
+                        ref = metrics[cmap[0x41]]
+                        metrics.append(ref[:12] + struct.pack('<I', ng * 16))
+                        cmap[cp] = ng
+                    else:
+                        bitmaps[gid_existing] = newbm
+                    replaced_outline += 1
+            continue
         if cp in cmap or cp in mutation_skips:
             continue
-        bitmap = ginux_glyphs[cp]
+        # Choose bitmap: Latin composition > Uni2-VGA16 > skip rasterized ginux
+        bitmap = None
+        if is_latin_target(cp):
+            vga = compose_vga_latin(cp)
+            if vga is not None:
+                bitmap = vga
+            elif cp in vga16_glyphs:
+                bitmap = vga16_glyphs[cp]
+        else:
+            if cp in vga16_glyphs:
+                bitmap = vga16_glyphs[cp]
+        # If no real VGA bitmap, do NOT use Ginux outline-rasterized glyphs
+        # except for explicitly restored ranges (user request).
+        if bitmap is None:
+            if _restore_from_original(cp) and cp in ginux_glyphs:
+                bitmap = ginux_glyphs[cp]
+            else:
+                continue
         if bitmap in bitmap_gid:
             cmap[cp] = bitmap_gid[bitmap]
             reused += 1
@@ -429,8 +679,145 @@ def main():
             gid = add_glyph(cp, bitmap)
             bitmap_gid[bitmap] = gid
             added += 1
-    print(f"Ginux Uni2 repertoire: {added} new glyphs, {reused} shared "
-          f"bitmap ids, {len(ginux_glyphs)} codepoints in source table")
+    print(f"VGA repertoire: {added} new glyphs, {reused} shared, {replaced_outline} outline-rasterized replaced; uni2={len(vga16_glyphs)} ginux={len(ginux_glyphs)}")
+
+    # Remove remaining Ginux HD-outline-rasterized glyphs (Noto/outline look).
+    # Keep only trusted VGA sources: ASCII/CP437, Uni2-VGA16, Latin composition,
+    # SCP, custom scripts. Replace untrusted leftovers with blocky 8x16 placeholder.
+    # EXCEPT user-requested ranges: restore from original sources (Uni2-VGA16 first,
+    # then Ginux source) for Latin/Latin-1, Box Drawing, Greek, Cyrillic, Math, Arrows.
+    def _restore_from_original(cp):
+        return (cp <= 0x024F) or (0x0370 <= cp <= 0x03FF) or (0x0400 <= cp <= 0x052F) \
+            or (0x1E00 <= cp <= 0x1EFF) or (0x2190 <= cp <= 0x21FF) or (0x2200 <= cp <= 0x22FF) \
+            or (0x2500 <= cp <= 0x257F) or (0x2C60 <= cp <= 0x2C7F) or (0xA720 <= cp <= 0xA7FF)
+
+    trusted = set(vga16_glyphs.keys()) | set(CP437_MAP.keys()) | set(range(0x00, 0x100))
+    trusted.update(range(0x0627, 0x0632))
+    trusted.update([0x0631, 0x1820,0x1821,0x1822,0x1823,0x1824,0x1825,0x1826,0x1828,
+                    0x12000,0x12040,0x1208A,0x120FB,0x1213F,0x121A0,0x12200,0x1224C,
+                    0x13000,0x13050,0x13080,0x130C0,0x1313F,0x13153,0x13191,0x131CB])
+    trusted_gids = set()
+    for cp,tgid in cmap.items():
+        if cp in trusted or is_latin_target(cp) or (SCP_MIN <= cp <= SCP_MAX) or cp >= 0x120000 or _restore_from_original(cp):
+            trusted_gids.add(tgid)
+    removed_outline = 0
+    restored_original = 0
+    for cp in list(cmap.keys()):
+        if cp in trusted or is_latin_target(cp):
+            continue
+        if SCP_MIN <= cp <= SCP_MAX:
+            continue
+        if cp >= 0x120000:
+            continue
+        if cp in ginux_glyphs and cp not in vga16_glyphs:
+            if _restore_from_original(cp):
+                # Restore from original source (ginux) as requested for these ranges.
+                gid0 = cmap[cp]
+                newbm = ginux_glyphs[cp]
+                if bitmaps[gid0] != newbm:
+                    shared = sum(1 for c,g in cmap.items() if g == gid0)
+                    if shared > 1:
+                        ng = len(bitmaps)
+                        bitmaps.append(newbm)
+                        ref = metrics[cmap[0x41]]
+                        metrics.append(ref[:12] + struct.pack('<I', ng * 16))
+                        cmap[cp] = ng
+                    else:
+                        bitmaps[gid0] = newbm
+                restored_original += 1
+                continue
+            gid0 = cmap[cp]
+            if gid0 in trusted_gids:
+                newbm = _vga_blocky_placeholder(cp)
+                newgid = len(bitmaps)
+                bitmaps.append(newbm)
+                ref = metrics[cmap[0x41]]
+                metrics.append(ref[:12] + struct.pack('<I', newgid * 16))
+                cmap[cp] = newgid
+            else:
+                bitmaps[gid0] = _vga_blocky_placeholder(cp)
+                trusted_gids.add(gid0)
+            removed_outline += 1
+    print(f"Rasterized-outline cleanup: {removed_outline} replaced with blocky VGA placeholder, {restored_original} restored from original source")
+
+    # Replace previously-added Latin glyphs that came from Ginux rasterized
+    # outlines with composed VGA-8x16-style glyphs.
+    latin_fixed = 0
+    for cp in sorted(list(cmap.keys())):
+        if not is_latin_target(cp):
+            continue
+        # Don't touch CP437-mapped glyphs (already authentic VGA).
+        if cp in CP437_MAP:
+            continue
+        vga = compose_vga_latin(cp)
+        if vga is None:
+            continue
+        gid = cmap[cp]
+        if bitmaps[gid] != vga:
+            # avoid mutating a glyph shared by non-latin/trusted cps
+            shared = sum(1 for c,g in cmap.items() if g == gid)
+            if shared > 1:
+                ng = len(bitmaps)
+                bitmaps.append(vga)
+                ref = metrics[cmap[0x41]]
+                metrics.append(ref[:12] + struct.pack('<I', ng * 16))
+                cmap[cp] = ng
+            else:
+                bitmaps[gid] = vga
+            latin_fixed += 1
+    print(f"Latin VGA-8x16 composition: {latin_fixed} glyphs replaced with VGA-style")
+
+    # --- Custom script glyphs (VGA 8x16 style, hand-drawn) ----------------
+    # Custom 8x16 pixel glyphs for scripts not present in historical VGA fonts.
+    # These are intentional VGA-style designs (8-wide x 16-high, 1bpp rows).
+    CUSTOM_SCRIPT_GLYPHS = {
+        # Arabic basic letters (simplified 8x16 VGA-style)
+        0x0627: bytes([0x00,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00,0x00]), # ALEF ا
+        0x0628: bytes([0x00,0x00,0x00,0x00,0x00,0x7E,0x42,0x42,0x42,0x7E,0x00,0x08,0x00,0x00,0x00,0x00]), # BEH ب
+        0x062A: bytes([0x00,0x00,0x00,0x00,0x14,0x00,0x7E,0x42,0x42,0x42,0x7E,0x00,0x00,0x00,0x00,0x00]), # TEH ت
+        0x062B: bytes([0x00,0x00,0x00,0x14,0x08,0x14,0x7E,0x42,0x42,0x42,0x7E,0x00,0x00,0x00,0x00,0x00]), # THEH ث
+        0x062C: bytes([0x00,0x00,0x00,0x00,0x00,0x3C,0x42,0x7E,0x40,0x3C,0x00,0x08,0x00,0x00,0x00,0x00]), # JEEM ج
+        0x062D: bytes([0x00,0x00,0x00,0x00,0x00,0x3C,0x42,0x7E,0x40,0x3C,0x00,0x00,0x00,0x00,0x00,0x00]), # HAH ح
+        0x062F: bytes([0x00,0x00,0x00,0x00,0x00,0x3C,0x42,0x02,0x02,0x3E,0x00,0x00,0x00,0x00,0x00,0x00]), # DAL د
+        0x0631: bytes([0x00,0x00,0x00,0x00,0x00,0x38,0x04,0x04,0x08,0x10,0x20,0x20,0x00,0x00,0x00,0x00]), # REH ر
+        # Mongolian basic letters (simplified 8x16 VGA-style vertical forms)
+        0x1820: bytes([0x00,0x10,0x10,0x38,0x54,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # A
+        0x1821: bytes([0x00,0x10,0x10,0x38,0x10,0x38,0x10,0x10,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # E
+        0x1822: bytes([0x00,0x10,0x28,0x28,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # I
+        0x1823: bytes([0x00,0x10,0x10,0x38,0x54,0x54,0x38,0x10,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # O
+        0x1824: bytes([0x00,0x10,0x10,0x38,0x54,0x54,0x38,0x10,0x28,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # U
+        0x1825: bytes([0x00,0x10,0x10,0x38,0x54,0x7C,0x54,0x10,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # OE
+        0x1826: bytes([0x00,0x10,0x10,0x38,0x54,0x7C,0x54,0x10,0x28,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # UE
+        0x1828: bytes([0x00,0x10,0x10,0x18,0x14,0x10,0x10,0x38,0x10,0x10,0x10,0x10,0x00,0x00,0x00,0x00]), # NA
+        # Cuneiform (representative 8x16 pictograms, wedge-style)
+        0x12000: bytes([0x00,0x08,0x1C,0x08,0x08,0x00,0x20,0x70,0x20,0x20,0x00,0x02,0x07,0x02,0x02,0x00]), # AN
+        0x12040: bytes([0x00,0x7E,0x30,0x18,0x0C,0x00,0x7E,0x30,0x18,0x0C,0x00,0x08,0x1C,0x08,0x08,0x00]), # BA
+        0x1208A: bytes([0x00,0x08,0x1C,0x2A,0x08,0x08,0x08,0x00,0x08,0x1C,0x2A,0x08,0x08,0x08,0x00,0x00]), # sign
+        0x120FB: bytes([0x00,0x40,0x70,0x40,0x40,0x04,0x07,0x04,0x04,0x00,0x18,0x3C,0x18,0x18,0x00,0x00]), # KU
+        0x1213F: bytes([0x00,0x7C,0x10,0x10,0x10,0x00,0x3E,0x08,0x08,0x08,0x00,0x1F,0x04,0x04,0x04,0x00]), # sign
+        0x121A0: bytes([0x00,0x08,0x1C,0x08,0x00,0x7E,0x10,0x10,0x10,0x7E,0x00,0x08,0x1C,0x08,0x00,0x00]), # KI
+        0x12200: bytes([0x00,0x22,0x77,0x22,0x22,0x00,0x22,0x77,0x22,0x22,0x00,0x08,0x1C,0x08,0x00,0x00]), # MA
+        0x1224C: bytes([0x00,0x08,0x1C,0x08,0x08,0x7F,0x08,0x08,0x08,0x1C,0x08,0x08,0x00,0x00,0x00,0x00]), # sign
+        # Egyptian hieroglyphs (representative 8x16 pictograms)
+        0x13000: bytes([0x00,0x18,0x18,0x18,0x3C,0x18,0x3C,0x66,0x66,0x18,0x24,0x66,0x00,0x00,0x00,0x00]), # seated man
+        0x13050: bytes([0x00,0x18,0x24,0x24,0x18,0x3C,0x5A,0x5A,0x3C,0x18,0x24,0x42,0x00,0x00,0x00,0x00]), # seated woman
+        0x13080: bytes([0x00,0x00,0x3C,0x42,0x99,0xA5,0xBD,0xA5,0x99,0x42,0x3C,0x00,0x00,0x00,0x00,0x00]), # eye (Wedjat)
+        0x130C0: bytes([0x00,0x00,0x00,0x30,0x78,0xFC,0x7E,0x3C,0x18,0x18,0x0C,0x00,0x00,0x00,0x00,0x00]), # leg/foot
+        0x1313F: bytes([0x00,0x00,0x18,0x3C,0x7E,0x7E,0x3C,0x18,0x7E,0xDB,0x18,0x18,0x00,0x00,0x00,0x00]), # bird
+        0x13153: bytes([0x00,0x00,0x10,0x38,0x7C,0xFE,0x7C,0x38,0x10,0x10,0x28,0x44,0x00,0x00,0x00,0x00]), # bird
+        0x13191: bytes([0x00,0x00,0x00,0x3C,0x7E,0xFF,0xE7,0xC3,0xC3,0x7E,0x3C,0x00,0x00,0x00,0x00,0x00]), # animal head
+        0x131CB: bytes([0x00,0x00,0x08,0x1C,0x3E,0x7F,0x7F,0x3E,0x1C,0x08,0x14,0x22,0x00,0x00,0x00,0x00]), # fish
+    }
+    custom_added = 0
+    for cp, bm in CUSTOM_SCRIPT_GLYPHS.items():
+        if cp in cmap:
+            # replace existing (if any)
+            if bitmaps[cmap[cp]] != bm:
+                bitmaps[cmap[cp]] = bm
+            continue
+        gid = add_glyph(cp, bm)
+        custom_added += 1
+    print(f"Custom script glyphs: {len(CUSTOM_SCRIPT_GLYPHS)} defined, {custom_added} new")
 
     # --- System Control Plane characters ------------------------------------
     # Every SCP character defined by SuperUnicode or OpenWindows, keyed by
@@ -464,6 +851,40 @@ def main():
     print(f"SCP: {len(scp_defs)} codepoints ({scp_added} new glyphs, "
           f"{scp_shared} shared, {len(stale_scp)} stale removed): " +
           ", ".join(f"{k}={v}" for k, v in sorted(scp_families.items())))
+
+    # --- Re-apply SUVMP merges/prototypes -----------------------------------
+    # Glyph replacements above may split shared glyph ids; restore mappings.
+    mutations = sucd_dir / "SUVMutations.txt"
+    for line in mutations.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(";")
+        action, source_s, target_s = fields[0], fields[3], fields[4]
+        source = int(source_s, 16)
+        target = int(target_s, 16) if target_s else 0
+        if action == "MERGE":
+            gid = ensure_glyph(target)
+            cmap[source] = gid
+        elif action == "DELETE":
+            cmap.pop(source, None)
+        elif action == "RELOCATE":
+            if source in cmap:
+                cmap[target] = cmap.pop(source)
+    prototypes = []
+    for line in (sucd_dir / "SUCSData.txt").read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(";")
+        if len(fields) != 3 or "-" in fields[0] or fields[2] != "0":
+            continue
+        cp = int(fields[0], 16)
+        if cp >= 0x120000:
+            prototypes.append(cp)
+    prototypes.sort()
+    letters = "SVDRMLBC"
+    for i, cp in enumerate(prototypes):
+        gid = cmap[ord(letters[i])]
+        cmap[cp] = gid
 
     # --- Rebuild ------------------------------------------------------------
     glyph_count = len(bitmaps)

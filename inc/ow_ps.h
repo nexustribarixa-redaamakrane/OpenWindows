@@ -28,7 +28,7 @@
 #define OW_PS_MAX_PROCESSES     64U
 #define OW_PS_MAX_THREADS       256U
 #if defined(__aarch64__)
-#define OW_PS_KERNEL_STACK      (64U * 1024U)  /* 64 KiB per thread (AArch64 needs more) */
+#define OW_PS_KERNEL_STACK      (128U * 1024U) /* 128 KiB per thread (AArch64 trap frames/deeper call chains) */
 #else
 #define OW_PS_KERNEL_STACK      (16U * 1024U)  /* 16 KiB per thread */
 #endif
@@ -89,7 +89,12 @@ typedef struct _OW_THREAD_CONTEXT {
     uint64_t Rflags;                                 /* +0xA0 */
     uint64_t RspSlot;                                /* +0xA8 (unused) */
     uint64_t SsSlot;                                 /* +0xB0 (unused) */
-} OW_THREAD_CONTEXT;                                 /* 184 bytes */
+#if defined(__aarch64__)
+    uint64_t FpD8_D15[8];                            /* +0xB8 d8-d15 callee-saved */
+    uint64_t Fpcr;                                   /* +0xF8 */
+    uint64_t Fpsr;                                   /* +0x100 */
+#endif
+} OW_THREAD_CONTEXT;                                 /* x86:184 bytes, AArch64:264 bytes */
 
 /* ---- Forward declarations ----------------------------------------------- */
 #ifndef OW_PROCESS_TYPEDEF_DEFINED

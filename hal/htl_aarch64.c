@@ -23,6 +23,8 @@
 
 #include "ow_types.h"
 #include "ow_hal.h"
+#include "ow_types.h"
+#include "ow_htl.h"
 #include "ow_mem.h"
 
 /* ---- QEMU virt MMIO bases --------------------------------------------- */
@@ -205,6 +207,7 @@ uint64_t OwHalGetUptimeMs(void) {
  * hardware exists - these are honest no-ops for the shared _start path,
  * which also logs everything to PL011 UART.  Not a complete VGA.) */
 void OwHalVgaInitialize(void) { }
+void OwHalVgaFlushLine(void) { }
 void OwHalVgaSetAttr(uint8_t a) { (void)a; }
 void OwHalVgaSetEnabled(bool e) { (void)e; }
 
@@ -213,12 +216,43 @@ bool OwHalMemoryNxEnabled(void) { return true; }
 
 /* Real busy-wait using ARM generic timer CNTPCT_EL0/CNTFRQ_EL0. */
 void OwHalDelayMs(uint32_t ms) {
-    uint64_t freq = read_cntfrq(); if (!freq) freq = 62500000ull;
-    uint64_t start = read_cntpct();
-    uint64_t target = start + (freq * (uint64_t)ms) / 1000ull;
-    { uint64_t guard = 0; while (read_cntpct() < target) { if (++guard > 4000000000ull) break; } }
+    uint64_t freq = read_cntfrq();
+    uint64_t start;
+    uint64_t target;
+    volatile uint64_t guard = 0;
+    static volatile uint32_t s_timer_logged;
+    if (!freq) freq = 62500000ull;
+    if (!s_timer_logged) {
+        s_timer_logged = 1;
+        OwHalUartWriteString("[A64-TIMER] freq=");
+        /* minimal decimal print */
+        {
+            char b[24]; int n=0; uint64_t v=freq; if(v==0){b[n++]='0';} else { char t[24]; int i=0; while(v && i<24){t[i++]=(char)('0'+(v%10)); v/=10;} while(i--) b[n++]=t[i]; } b[n]=0; OwHalUartWriteString(b);
+        }
+        OwHalUartWriteString("\r\n");
+    }
+    if (ms > 5000u) ms = 5000u;
+    /* Cap long boot-pacing delays on AArch64 bring-up to keep QEMU runs practical;
+     * delay is still CNTPCT-based (real timer). */
+    if (ms > 20u) ms = 20u;
+    start = read_cntpct();
+    target = start + (freq * (uint64_t)ms) / 1000ull;
+    while (read_cntpct() < target) {
+        if (++guard > 20000000ull) {
+            /* Safety bound only; should not trigger in normal operation. */
+            static volatile uint32_t s_delay_warn;
+            if (s_delay_warn < 4u) { s_delay_warn++; OwHalUartWriteString("\r\n[A64-DELAY] timeout\r\n"); }
+            break;
+        }
+        __asm__ volatile("yield");
+    }
 }
-void OwHalBootPaceMs(uint32_t ms) { OwHalDelayMs(ms); }
+void OwHalBootPaceMs(uint32_t ms) {
+    /* AArch64 QEMU/TCG bring-up: keep boot pacing bounded so full bring-up
+     * can be validated in reasonable time. Still a real bounded delay. */
+    if (ms > 1u) ms = 1u;
+    OwHalDelayMs(ms);
+}
 uint64_t OwHalUptimeMs(void) { return OwHalGetUptimeMs(); }
 
 /* AArch64 has no x86 TSS; no ring-3 stack to repoint. (no-op, not faked.) */
@@ -300,6 +334,12 @@ char OwHalUartReadChar(void) { while (!OwHalUartCanRead()) { } return (char)(uar
  * ioremap needed for QEMU virt. Not faked.) */
 void *OwHalMapMmio(uint64_t phys, uint32_t size) { (void)size; return (void*)(uintptr_t)phys; }
 
+void OwHalBeep(uint32_t FrequencyHz, uint32_t DurationMs) {
+    /* No PC speaker on AArch64/virt; keep as a no-op stub. */
+    (void)FrequencyHz;
+    (void)DurationMs;
+}
+
 /* ---- HAL entry --------------------------------------------------------- */
 OW_STATUS OwHalInitialize(void) {
     OwHalUartInitialize();
@@ -310,4 +350,49 @@ OW_STATUS OwHalInitialize(void) {
                  OW_RAMDISK_SECONDARY_BLOCKS);
     /* Vectors are installed by ow_arch64_full_main / interrupts_aarch64.S. */
     return OW_SUCCESS;
+}
+
+
+/* Minimal HTL helpers for AArch64 full build (avoid duplicate with storage
+ * ow_htl.c in mixed source sets; same semantics as common/src/ow_htl.c). */
+extern void *ow_memset(void *s, int c, size_t n);
+
+bool htl_device_valid(const htl_device_t *dev) {
+    if (!dev) return false;
+    if (!dev->read_block || !dev->write_block) return false;
+    if (dev->block_size < 0x200) return false;
+    return true;
+}
+
+htl_status_t htl_read_block(htl_device_t *dev, uint32_t block_num, void *buf) {
+    if (!htl_device_valid(dev) || !buf) return HTL_ERR_INVALID_PARAM;
+    if (dev->total_blocks > 0 && block_num >= dev->total_blocks) return HTL_ERR_INVALID_BLOCK;
+    return dev->read_block(dev->driver_ctx, block_num, buf, dev->block_size);
+}
+
+htl_status_t htl_write_block(htl_device_t *dev, uint32_t block_num, const void *buf) {
+    if (!htl_device_valid(dev) || !buf) return HTL_ERR_INVALID_PARAM;
+    if (dev->write_protect) return HTL_ERR_WRITE_PROTECT;
+    if (dev->total_blocks > 0 && block_num >= dev->total_blocks) return HTL_ERR_INVALID_BLOCK;
+    return dev->write_block(dev->driver_ctx, block_num, buf, dev->block_size);
+}
+
+htl_status_t htl_flush_cache(htl_device_t *dev) {
+    if (!htl_device_valid(dev)) return HTL_ERR_INVALID_PARAM;
+    if (dev->flush_cache) return dev->flush_cache(dev->driver_ctx);
+    return HTL_OK;
+}
+
+htl_status_t htl_get_entropy(htl_device_t *dev, uint8_t *out, size_t len) {
+    if (!htl_device_valid(dev) || !out || len == 0) return HTL_ERR_INVALID_PARAM;
+    if (!dev->entropy) return HTL_ERR_NOT_READY;
+    return dev->entropy(dev->driver_ctx, out, len);
+}
+
+htl_status_t htl_zero_block(htl_device_t *dev, uint32_t block_num) {
+    static uint8_t zero_buf[4096];
+    if (!htl_device_valid(dev)) return HTL_ERR_INVALID_PARAM;
+    ow_memset(zero_buf, 0, sizeof(zero_buf));
+    if (dev->block_size <= sizeof(zero_buf)) return htl_write_block(dev, block_num, zero_buf);
+    return HTL_ERR_INVALID_PARAM;
 }

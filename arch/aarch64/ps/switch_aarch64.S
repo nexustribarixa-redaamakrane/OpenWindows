@@ -24,7 +24,10 @@
 .equ CTX_RIP,        0x90
 .equ CTX_RFLAGS,     0xA0
 .equ CTX_RSPSLOT,    0xA8
-.equ CTX_SIZE,       184
+.equ CTX_FP,         0xB8
+.equ CTX_FPCR,       0xF8
+.equ CTX_FPSR,       0x100
+.equ CTX_SIZE,       264
 
 /* ---- ow_ps_capture_frame(OW_THREAD_CONTEXT* ctx) ----------------------- */
 .balign 16
@@ -45,6 +48,17 @@ ow_ps_capture_frame:
     /* capture PSTATE.DAIF. */
     mrs     x2, daif
     str     x2, [x0, #CTX_RFLAGS]
+    /* save callee-saved SIMD/FP (d8-d15) + FPCR/FPSR */
+    stp     d8,  d9,  [x0, #CTX_FP + 0]
+    stp     d10, d11, [x0, #CTX_FP + 16]
+    stp     d12, d13, [x0, #CTX_FP + 32]
+    stp     d14, d15, [x0, #CTX_FP + 48]
+    mrs     x2, fpcr
+    str     x2, [x0, #CTX_FPCR]
+    mrs     x2, fpsr
+    str     x2, [x0, #CTX_FPSR]
+    /* Voluntary/callee-saved context (not a trap-frame resume). */
+    str     xzr, [x0, #0x98]
     ret
 
 /* ---- ow_ps_resume_thread(OW_THREAD_CONTEXT* ctx) ----------------------- */
@@ -68,6 +82,15 @@ ow_ps_resume_thread:
     ldp     x25, x26, [x0, #CTX_GPR + 48]
     ldp     x27, x28, [x0, #CTX_GPR + 64]
     ldp     x29, x30, [x0, #CTX_GPR + 80]
+    /* restore callee-saved SIMD/FP (d8-d15) + FPCR/FPSR */
+    ldp     d8,  d9,  [x0, #CTX_FP + 0]
+    ldp     d10, d11, [x0, #CTX_FP + 16]
+    ldp     d12, d13, [x0, #CTX_FP + 32]
+    ldp     d14, d15, [x0, #CTX_FP + 48]
+    ldr     x2, [x0, #CTX_FPCR]
+    msr     fpcr, x2
+    ldr     x2, [x0, #CTX_FPSR]
+    msr     fpsr, x2
     /* return to saved Rip. */
     ldr     x1, [x0, #CTX_RIP]
     br      x1
@@ -92,12 +115,23 @@ ow_ps_switch:
     stp     x25, x26, [x0, #CTX_GPR + 48]
     stp     x27, x28, [x0, #CTX_GPR + 64]
     stp     x29, x30, [x0, #CTX_GPR + 80]
+    /* save callee-saved SIMD/FP (d8-d15) + FPCR/FPSR */
+    stp     d8,  d9,  [x0, #CTX_FP + 0]
+    stp     d10, d11, [x0, #CTX_FP + 16]
+    stp     d12, d13, [x0, #CTX_FP + 32]
+    stp     d14, d15, [x0, #CTX_FP + 48]
+    mrs     x2, fpcr
+    str     x2, [x0, #CTX_FPCR]
+    mrs     x2, fpsr
+    str     x2, [x0, #CTX_FPSR]
     mov     x2, sp
     str     x2, [x0, #CTX_RESUME_RSP]
     str     x2, [x0, #CTX_RSPSLOT]
     str     x30, [x0, #CTX_RIP]         /* return after ow_ps_switch */
     mrs     x3, daif
     str     x3, [x0, #CTX_RFLAGS]
+    /* Voluntary switch: clear frame-resume marker so resume uses callee-saved path. */
+    str     xzr, [x0, #0x98]
     /* resume new (x1). */
     mov     x0, x1
     b       ow_ps_resume_thread
