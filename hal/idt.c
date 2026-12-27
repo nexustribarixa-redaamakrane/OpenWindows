@@ -129,6 +129,66 @@ static const char* const ow_hex_upper = "0123456789ABCDEF";
 static bool g_crash_autoreboot = false;
 static bool g_crash_kdump = false;
 
+#define OW_CRASH_DUMP_MAGIC 0x4F574B44UL /* 'OWKD' */
+#define OW_CRASH_DUMP_MAX_FRAMES 8U
+
+typedef struct {
+    uint32_t magic;
+    uint32_t code;
+    char     name[48];
+    char     message[96];
+    uint64_t rip;
+    uint64_t rsp;
+    uint64_t rbp;
+    uint64_t err;
+    uint64_t frames[OW_CRASH_DUMP_MAX_FRAMES];
+    uint32_t frame_count;
+    uint32_t saved;
+} ow_crash_dump_t;
+
+static ow_crash_dump_t g_crash_dump;
+
+static void ow_crash_copy(char* dst, uint32_t dst_sz, const char* src) {
+    uint32_t i = 0;
+    if (!dst || dst_sz == 0) return;
+    if (!src) src = "";
+    while (src[i] != '\0' && i + 1U < dst_sz) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void ow_crash_capture_dump(const char* name, uint32_t code, const char* msg,
+                                  const ow_hal_frame_t* frame) {
+    uint32_t i;
+    g_crash_dump.magic = OW_CRASH_DUMP_MAGIC;
+    g_crash_dump.code = code;
+    ow_crash_copy(g_crash_dump.name, (uint32_t)sizeof(g_crash_dump.name), name ? name : "UNKNOWN_BANCODE");
+    ow_crash_copy(g_crash_dump.message, (uint32_t)sizeof(g_crash_dump.message), msg ? msg : "");
+    g_crash_dump.rip = frame ? frame->Rip : 0;
+    g_crash_dump.rsp = frame ? frame->Rsp : 0;
+    g_crash_dump.rbp = frame ? frame->Rbp : 0;
+    g_crash_dump.err = frame ? frame->ErrorCode : 0;
+    g_crash_dump.frame_count = 0;
+    for (i = 0; i < OW_CRASH_DUMP_MAX_FRAMES; i++) g_crash_dump.frames[i] = 0;
+    if (frame) {
+        uint64_t cur = frame->Rbp;
+        uint32_t depth = 0;
+        g_crash_dump.frames[depth++] = frame->Rip;
+        while (depth < OW_CRASH_DUMP_MAX_FRAMES && cur >= 0x100000U && (cur & 7U) == 0U) {
+            uint64_t saved_rbp = *(const uint64_t*)(uintptr_t)cur;
+            uint64_t ret = *(const uint64_t*)(uintptr_t)(cur + 8U);
+            if (ret == 0U) break;
+            g_crash_dump.frames[depth++] = ret;
+            if (saved_rbp <= cur) break;
+            cur = saved_rbp;
+        }
+        g_crash_dump.frame_count = depth;
+    }
+    g_crash_dump.saved = g_crash_kdump ? 1U : 0U;
+}
+
 void OwHalSetAutoReboot(bool Enable) {
     g_crash_autoreboot = Enable;
 }
@@ -294,6 +354,7 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
 #endif
     msg = ow_crash_pick_banhammer_msg((((uint64_t)hi << 32) | (uint64_t)lo) ^ ((uint64_t)Code << 16));
     safe_name = (Name && *Name) ? Name : "UNKNOWN_BANCODE";
+    ow_crash_capture_dump(safe_name, Code, msg, frame);
 
     OwHalVgaClearAll(OW_CRASH_ATTR_BLACK);
 
@@ -310,10 +371,35 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
     ow_ksnprintf(line, sizeof(line), "CPU: 0  Comm: kernel  Not tainted  (OpenWindows)");
     ow_crash_puts_both(&row, line, OW_CRASH_ATTR_DIM);
     ow_crash_puts_both(&row, "Note: no kernel debugger is present by default. If you have a debugger attached, use it now.", OW_CRASH_ATTR_DIM);
+    if (g_crash_kdump) {
+        ow_crash_puts_both(&row, "KDump: crash record captured (in-memory dump record OWKD).", OW_CRASH_ATTR_DIM);
+    } else {
+        ow_crash_puts_both(&row, "KDump: disabled (no crash dump captured).", OW_CRASH_ATTR_DIM);
+    }
 
     ow_crash_puts_both(&row, "", OW_CRASH_ATTR_DIM);
 
     ow_crash_backtrace(&row, frame);
+
+    if (g_crash_kdump) {
+        char hx[17];
+        uint32_t di;
+        OwHalUartWriteString("OWKDUMP: BEGIN\r\n");
+        ow_ksnprintf(line, sizeof(line), "OWKDUMP: code=U+%s name=%s", code, safe_name);
+        OwHalUartWriteString(line); OwHalUartWriteString("\r\n");
+        if (frame) {
+            ow_crash_hex64(hx, frame->Rip); ow_ksnprintf(line, sizeof(line), "OWKDUMP: rip=0x%s", hx); OwHalUartWriteString(line); OwHalUartWriteString("\r\n");
+            ow_crash_hex64(hx, frame->Rsp); ow_ksnprintf(line, sizeof(line), "OWKDUMP: rsp=0x%s", hx); OwHalUartWriteString(line); OwHalUartWriteString("\r\n");
+            ow_crash_hex64(hx, frame->Rbp); ow_ksnprintf(line, sizeof(line), "OWKDUMP: rbp=0x%s", hx); OwHalUartWriteString(line); OwHalUartWriteString("\r\n");
+            ow_crash_hex64(hx, frame->ErrorCode); ow_ksnprintf(line, sizeof(line), "OWKDUMP: err=0x%s", hx); OwHalUartWriteString(line); OwHalUartWriteString("\r\n");
+        }
+        for (di = 0; di < g_crash_dump.frame_count; di++) {
+            ow_crash_hex64(hx, g_crash_dump.frames[di]);
+            ow_ksnprintf(line, sizeof(line), "OWKDUMP: frame[%u]=0x%s", (unsigned)di, hx);
+            OwHalUartWriteString(line); OwHalUartWriteString("\r\n");
+        }
+        OwHalUartWriteString("OWKDUMP: END\r\n");
+    }
 
     ow_crash_puts_both(&row, "", OW_CRASH_ATTR_DIM);
     ow_ksnprintf(line, sizeof(line), "---[ end Kernel panic - not syncing: %s U+%s ]---", safe_name, code);
