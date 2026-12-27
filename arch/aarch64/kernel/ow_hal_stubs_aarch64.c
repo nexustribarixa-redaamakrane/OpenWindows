@@ -76,6 +76,7 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
     OwHalUartWriteString(safe_name);
     OwHalUartWriteString(")\r\n");
     OwHalUartWriteString("CPU: 0  Comm: kernel  Not tainted  (OpenWindows/aarch64)\r\n");
+    OwHalUartWriteString("Note: no kernel debugger is present by default. If you have a debugger attached, use it now.\r\n");
     OwHalUartWriteString("Call Trace:\r\n");
     OwHalUartWriteString("  #0  [0x0000000000000000] at arch/aarch64/kernel/ow_hal_stubs_aarch64.c:1:1  OwHalCrashScreenState\r\n");
     OwHalUartWriteString("  #1  [0x0000000000000000] at diag/bancode_krnl.c:1:1  ow_banhammer_handler\r\n");

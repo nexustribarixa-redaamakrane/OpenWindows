@@ -190,6 +190,7 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
     snprintf(line, sizeof(line), "BANcode: B+ U+%s (%s)", code, safe_name);
     OwHalUartWriteString(line);
     OwHalUartWriteString("\r\n");
+    OwHalUartWriteString("Note: no kernel debugger is present by default. If you have a debugger attached, use it now.\r\n");
     OwHalUartWriteString("Call Trace:\r\n");
     OwHalUartWriteString("  #0  [0x0000000000000000] at tools/hosttest/host_hal.c:1:1  OwHalCrashScreenState\r\n");
     snprintf(line, sizeof(line), "---[ end Kernel panic - not syncing: %s U+%s ]---", safe_name, code);

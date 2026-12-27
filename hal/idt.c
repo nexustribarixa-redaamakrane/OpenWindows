@@ -309,6 +309,7 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
 
     ow_ksnprintf(line, sizeof(line), "CPU: 0  Comm: kernel  Not tainted  (OpenWindows)");
     ow_crash_puts_both(&row, line, OW_CRASH_ATTR_DIM);
+    ow_crash_puts_both(&row, "Note: no kernel debugger is present by default. If you have a debugger attached, use it now.", OW_CRASH_ATTR_DIM);
 
     ow_crash_puts_both(&row, "", OW_CRASH_ATTR_DIM);
 
