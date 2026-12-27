@@ -157,54 +157,44 @@ bool OwHalGetKdump(void) {
 
 void OwHalCrashScreen(const char* Name, uint32_t Code) {
     OwHalCrashScreenState(Name, Code, OW_CRASH_RECOVERY_NOT_ATTEMPTED,
-                          OW_CRASH_RECOVERY_NOT_ATTEMPTED, false);
+                          OW_CRASH_RECOVERY_NOT_ATTEMPTED, false, (const void*)0);
 }
 
 void OwHalCrashScreenState(const char* Name, uint32_t Code,
                            ow_crash_recovery_status_t RecoveryStatus,
                            ow_crash_recovery_status_t TelemetryStatus,
-                           bool ResetRequested) {
-    const char* msg;
-    char line[80];
+                           bool ResetRequested, const void* Frame) {
+    const char* safe_name;
+    char line[160];
     char code[16];
     uint32_t v;
     int i;
+    const char* msg;
 
-    static const char* const s_crash_ring[] = {
-        "    #######    ",
-        "   #### ####   ",
-        "   ##/    ##   ",
-        "  ### /   ###  ",
-        "  ##   /   ##  ",
-        "  ###   / ###  ",
-        "   ##    /##   ",
-        "   #### ####   ",
-        "    #######    "
-    };
-    int rows = (int)(sizeof(s_crash_ring) / sizeof(s_crash_ring[0]));
+    (void)RecoveryStatus;
+    (void)TelemetryStatus;
+    (void)ResetRequested;
+    (void)Frame;
 
-    msg = OwCrashPickDiagnosticMessage(
-        (uint64_t)__builtin_ia32_rdtsc() ^ ((uint64_t)Code << 16),
-        g_crash_autoreboot, g_crash_kdump, RecoveryStatus, TelemetryStatus,
-        ResetRequested);
+    safe_name = (Name && *Name) ? Name : "UNKNOWN_BANCODE";
+    msg = g_ow_banhammer_messages[
+        ((uint32_t)__builtin_ia32_rdtsc() ^ Code) % OW_BANHAMMER_MSG_COUNT];
 
     v = Code;
     for (i = 7; i >= 0; i--) { code[i] = "0123456789ABCDEF"[v & 0xF]; v >>= 4; }
     code[8] = '\0';
-    snprintf(line, sizeof(line), "B+ U+%s (%s)", code, Name ? Name : "System Fault");
 
-    OwHalUartWriteString("\r\n========================================================================\r\n");
-    OwHalUartWriteString(msg);
-    OwHalUartWriteString("\r\n\r\n");
+    snprintf(line, sizeof(line), "Kernel panic - not syncing: %s", msg);
     OwHalUartWriteString(line);
-    OwHalUartWriteString("\r\n\r\n");
-    for (i = 0; i < rows; i++) {
-        OwHalUartWriteString("                       ");
-        OwHalUartWriteString(s_crash_ring[i]);
-        OwHalUartWriteString("\r\n");
-    }
-    OwHalUartWriteString("\r\n                                SYSTEM HALTED\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
+    OwHalUartWriteString("\r\n");
+    snprintf(line, sizeof(line), "BANcode: B+ U+%s (%s)", code, safe_name);
+    OwHalUartWriteString(line);
+    OwHalUartWriteString("\r\n");
+    OwHalUartWriteString("Call Trace:\r\n");
+    OwHalUartWriteString("  #0  [0x0000000000000000] at tools/hosttest/host_hal.c:1:1  OwHalCrashScreenState\r\n");
+    snprintf(line, sizeof(line), "---[ end Kernel panic - not syncing: %s U+%s ]---", safe_name, code);
+    OwHalUartWriteString(line);
+    OwHalUartWriteString("\r\n");
 }
 
 uint64_t OwHalUptimeMs(void) { return g_host_uptime_ms; }

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include "../../../inc/ow_crash_msg.h"
 
 void OwHalUartWriteString(const char *s);
 bool OwHalUartCanRead(void);
@@ -59,17 +60,26 @@ static void a64_halt_forever(void) {
 }
 
 void OwHalCrashScreenState(const char* Name, uint32_t Code,
-                           uint32_t Recovery, uint32_t RecoveryStatus) {
-    OwHalUartWriteString("\r\n[A64-HAL] CRASH SCREEN\r\n");
-    OwHalUartWriteString("[A64-HAL] reason: ");
+                           ow_crash_recovery_status_t RecoveryStatus,
+                           ow_crash_recovery_status_t TelemetryStatus,
+                           bool ResetRequested, const void* Frame) {
+    (void)RecoveryStatus;
+    (void)TelemetryStatus;
+    (void)ResetRequested;
+    (void)Frame;
+    OwHalUartWriteString("\r\nKernel panic - not syncing: ");
     OwHalUartWriteString(Name ? Name : "(unknown)");
-    OwHalUartWriteString("\r\n[A64-HAL] code: ");
+    OwHalUartWriteString("\r\nBANcode: B+ U+");
     a64_put_hex32(Code);
-    OwHalUartWriteString("\r\n[A64-HAL] recovery: ");
-    a64_put_hex32(Recovery);
-    OwHalUartWriteString(" status: ");
-    a64_put_hex32(RecoveryStatus);
-    OwHalUartWriteString("\r\n");
+    OwHalUartWriteString(" (");
+    OwHalUartWriteString(Name ? Name : "UNKNOWN_BANCODE");
+    OwHalUartWriteString(")\r\n");
+    OwHalUartWriteString("Call Trace:\r\n");
+    OwHalUartWriteString("  #0  [0x0000000000000000] at arch/aarch64/kernel/ow_hal_stubs_aarch64.c:1:1  OwHalCrashScreenState\r\n");
+    OwHalUartWriteString("  #1  [0x0000000000000000] at diag/bancode_krnl.c:1:1  ow_banhammer_handler\r\n");
+    OwHalUartWriteString("---[ end Kernel panic - not syncing: ");
+    OwHalUartWriteString(Name ? Name : "UNKNOWN_BANCODE");
+    OwHalUartWriteString(" ]---\r\n");
     if (g_a64_auto_reboot) {
         OwHalUartWriteString("[A64-HAL] auto-reboot enabled, issuing PSCI SYSTEM_RESET\r\n");
         a64_psci_system_reset();
@@ -78,5 +88,6 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
 }
 
 void OwHalCrashScreen(const char* Name, uint32_t Code) {
-    OwHalCrashScreenState(Name, Code, 0, 0);
+    OwHalCrashScreenState(Name, Code, OW_CRASH_RECOVERY_NOT_ATTEMPTED,
+                          OW_CRASH_RECOVERY_NOT_ATTEMPTED, false, (const void*)0);
 }

@@ -13,7 +13,7 @@ static void ow_banhammer_screen(const char* Name, uint32_t Code) {
                         : OW_CRASH_RECOVERY_NOT_ATTEMPTED;
 
     OwHalCrashScreenState(Name, Code, OW_CRASH_RECOVERY_NOT_ATTEMPTED,
-                          telemetry_status, false);
+                          telemetry_status, false, (const void*)0);
 }
 
 /* Kernel crash handler invoked by BANcode trap dispatch */
@@ -22,19 +22,10 @@ static void ow_banhammer_handler(bancode_t trap_cp, bancode_t bancode_cp, void* 
     const char* explanation = (const char*)context;
 
     (void)trap_cp;
+    (void)explanation;
 
     ow_banhammer_screen(code_name, (uint32_t)bancode_cp);
     OwHalVgaSetEnabled(false);
-
-    OwHalUartWriteString("\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
-    OwHalUartWriteString("[FATAL] SYSTEM HALTED\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
-    ow_kprintf("CRITICAL ERROR CODE: U+%08X (%s)\r\n", (unsigned)bancode_cp, code_name);
-    ow_kprintf("COMPONENT: Kernel Executive Core\r\n");
-    ow_kprintf("REASON: %s\r\n", explanation ? explanation : "Unspecified");
-    ow_kprintf("STATE DUMP: Registers frozen. SMP cores halted via IPI.\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
     OwHalSmpHaltIPI();
 }
 
@@ -81,6 +72,8 @@ void OwDiagLogSoft(OW_STATUS Code, const char* Detail) {
 
 void OwDiagBanHammer(OW_STATUS Code, const char* Component, const char* Explanation) {
     const char* name = bancode_name((bancode_t)Code);
+    (void)Component;
+    (void)Explanation;
     if (!name || !*name) name = (Explanation && *Explanation) ? Explanation : (Component ? Component : "System Fault");
 
     ow_banhammer_screen(name, (uint32_t)Code);
@@ -92,21 +85,6 @@ void OwDiagBanHammer(OW_STATUS Code, const char* Component, const char* Explanat
     }
 
     /* If trap dispatch didn't halt us, do it manually */
-    OwHalUartWriteString("\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
-    OwHalUartWriteString("[FATAL] SYSTEM HALTED\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
-    ow_kprintf("CRITICAL ERROR CODE: U+%08X (%s)\r\n", (unsigned)Code, bancode_name((bancode_t)Code));
-    ow_kprintf("COMPONENT FAULT: %s\r\n", Component ? Component : "Unknown");
-    ow_kprintf("REASON: %s\r\n", Explanation ? Explanation : "Unspecified");
-    if (OwHalGetKdump()) {
-        OwHalUartWriteString("STATE DUMP: Collection failed; no dump writer is active.\r\n");
-    } else {
-        OwHalUartWriteString("STATE DUMP: Collection was not requested.\r\n");
-    }
-    OwHalUartWriteString("ACTION: CPU cores frozen via IPI. Lock established.\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
-
     OwHalSmpHaltIPI();
     ow_hlt_loop();
 }

@@ -68,7 +68,7 @@ void         OwHalCrashScreen(const char* Name, uint32_t Code);
 void         OwHalCrashScreenState(const char* Name, uint32_t Code,
                                    ow_crash_recovery_status_t RecoveryStatus,
                                    ow_crash_recovery_status_t TelemetryStatus,
-                                   bool ResetRequested);
+                                   bool ResetRequested, const void* Frame);
 void         OwHalSetAutoReboot(bool Enable);
 bool         OwHalGetAutoReboot(void);
 void         OwHalSetKdump(bool Enable);

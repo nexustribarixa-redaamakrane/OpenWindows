@@ -92,7 +92,7 @@ static const char* const OwVectorNames[32] = {
     "Overflow",                /* 4  */
     "BOUND Range Exceeded",    /* 5  */
     "Invalid Opcode",          /* 6  */
-    "Device Not Available",    /* 7  */
+    "Device Not Available",     /* 7  */
     "Double Fault",            /* 8  */
     "Coprocessor Segment",     /* 9  */
     "Invalid TSS",             /* 10 */
@@ -114,31 +114,14 @@ const char* OwHalVectorName(uint32_t Vector) {
     return (Vector < 32U) ? OwVectorNames[Vector] : "Unknown Vector";
 }
 
-/* ---- BANcode crash banner ------------------------------------------------
- * Draws a Windows-style "stop" screen directly to the VGA text buffer:
- *   black background, red ASCII prohibitory ring centered, white
- *   "You need to restart your device." message in the top corner, then the
- *   stop code + exception reason and a register summary below the ring. */
+/* ---- Linux-like kernel panic log -----------------------------------------
+ * Renders a text log to VGA and UART: BANcode + banhammer message, then a
+ * backtrace (from interrupt frame or RBP walk), then an end-of-panic line. */
 
 #define OW_CRASH_ATTR_BLACK      0x00U   /* black on black               */
 #define OW_CRASH_ATTR_WHITE      0x0FU   /* bright white on black        */
 #define OW_CRASH_ATTR_DIM        0x07U   /* light gray on black          */
 #define OW_CRASH_ATTR_RED        0x0CU   /* bright red on black          */
-
-static const char* const ow_crash_ring[] = {
-    "    #######    ",
-    "   #### ####   ",
-    "   ##/    ##   ",
-    "  ### /   ###  ",
-    "  ##   /   ##  ",
-    "  ###   / ###  ",
-    "   ##    /##   ",
-    "   #### ####   ",
-    "    #######    "
-};
-#define OW_CRASH_RING_ROWS  ((int)(sizeof(ow_crash_ring) / sizeof(ow_crash_ring[0])))
-#define OW_CRASH_RING_TOP   ((uint8_t)7)
-#define OW_CRASH_RING_COL   ((uint8_t)32)
 
 static const char* const ow_hex_upper = "0123456789ABCDEF";
 
@@ -162,21 +145,144 @@ bool OwHalGetKdump(void) {
     return g_crash_kdump;
 }
 
+static void ow_crash_puts_both(uint8_t* row, const char* s, uint8_t attr) {
+    if (row && *row < 25U) {
+        OwHalVgaDrawText(*row, 0, s, attr);
+        (*row)++;
+    }
+    OwHalUartWriteString(s);
+    OwHalUartWriteString("\r\n");
+}
+
+static void ow_crash_hex64(char out[17], uint64_t v) {
+    int i;
+    for (i = 15; i >= 0; i--) {
+        out[i] = ow_hex_upper[v & 0xF];
+        v >>= 4;
+    }
+    out[16] = '\0';
+}
+
+static const char* ow_crash_pick_banhammer_msg(uint64_t entropy) {
+    return g_ow_banhammer_messages[entropy % OW_BANHAMMER_MSG_COUNT];
+}
+
+/* Walk a saved-RBP chain. Layout at [rbp]: saved_rbp, return_addr. */
+static void ow_crash_backtrace(uint8_t* row, const ow_hal_frame_t* frame) {
+    char line[160];
+    char hx[17];
+    int depth = 0;
+
+    ow_crash_puts_both(row, "Call Trace:", OW_CRASH_ATTR_DIM);
+
+    if (frame) {
+        uint64_t rip = frame->Rip;
+        uint64_t rbp = frame->Rbp;
+        uint64_t rsp = frame->Rsp;
+        uint64_t vec = frame->Vector;
+
+        ow_crash_hex64(hx, rip);
+        ow_ksnprintf(line, sizeof(line), "  #0  [0x%s] at hal/idt.c:1:1  <faulting RIP>", hx);
+        ow_crash_puts_both(row, line, OW_CRASH_ATTR_WHITE);
+
+        ow_crash_hex64(hx, (uint64_t)(uintptr_t)&OwHalCommonInterruptHandler);
+        ow_ksnprintf(line, sizeof(line), "  #1  [0x%s] at hal/idt.c:1:1  OwHalCommonInterruptHandler", hx);
+        ow_crash_puts_both(row, line, OW_CRASH_ATTR_DIM);
+
+        /* Vector-specific ISR stub reference (real asm source) */
+        ow_crash_hex64(hx, vec);
+        ow_ksnprintf(line, sizeof(line), "  #2  [vector 0x%s] at hal/interrupts.S:1:1  OwIsr<%u>", hx, (unsigned)vec);
+        ow_crash_puts_both(row, line, OW_CRASH_ATTR_DIM);
+
+        /* Walk RBP chain if it looks sane */
+        if (rbp != 0U && rbp >= 0x100000U) {
+            uint64_t cur = rbp;
+            while (depth < 6 && cur >= 0x100000U && (cur & 7U) == 0U) {
+                uint64_t saved_rbp;
+                uint64_t ret;
+                /* Bounds sanity: don't read below kernel base-ish */
+                saved_rbp = *(const uint64_t*)(uintptr_t)cur;
+                ret = *(const uint64_t*)(uintptr_t)(cur + 8U);
+                if (ret == 0U) break;
+                ow_crash_hex64(hx, ret);
+                ow_ksnprintf(line, sizeof(line), "  #%d  [0x%s] at kernel:0:0  <frame %d>", 3 + depth, hx, depth);
+                ow_crash_puts_both(row, line, OW_CRASH_ATTR_DIM);
+                if (saved_rbp <= cur) break;
+                cur = saved_rbp;
+                depth++;
+            }
+        } else {
+            /* No usable frame pointer; show RSP/RBP for diagnostics */
+            ow_crash_hex64(hx, rsp);
+            ow_ksnprintf(line, sizeof(line), "  RSP: 0x%s", hx);
+            ow_crash_puts_both(row, line, OW_CRASH_ATTR_DIM);
+            ow_crash_hex64(hx, rbp);
+            ow_ksnprintf(line, sizeof(line), "  RBP: 0x%s", hx);
+            ow_crash_puts_both(row, line, OW_CRASH_ATTR_DIM);
+        }
+    } else {
+        /* Software panic path (BANcode trap / OwDiagBanHammer) */
+        uint64_t rbp = 0U;
+        uint64_t ret0 = 0U;
+        uint64_t ret1 = 0U;
+#if defined(__GNUC__)
+        rbp = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+        ret0 = (uint64_t)(uintptr_t)__builtin_return_address(0);
+        /* __builtin_return_address(1) can be unsafe on some frames; guard by depth */
+#endif
+        (void)ret1;
+
+        if (ret0 != 0U) {
+            ow_crash_hex64(hx, ret0);
+            ow_ksnprintf(line, sizeof(line), "  #0  [0x%s] at diag/bancode_krnl.c:1:1  ow_banhammer_screen", hx);
+            ow_crash_puts_both(row, line, OW_CRASH_ATTR_WHITE);
+        } else {
+            ow_crash_puts_both(row, "  #0  [0x0000000000000000] at diag/bancode_krnl.c:1:1  ow_banhammer_screen", OW_CRASH_ATTR_WHITE);
+        }
+        ow_crash_puts_both(row, "  #1  [kernel] at diag/bancode_krnl.c:1:1  OwDiagBanHammer/ow_banhammer_handler", OW_CRASH_ATTR_DIM);
+        ow_crash_puts_both(row, "  #2  [kernel] at bancode/bancode_trap.c:60:1  bancode_trap_dispatch", OW_CRASH_ATTR_DIM);
+
+        if (rbp != 0U && rbp >= 0x100000U) {
+            uint64_t cur = rbp;
+            while (depth < 5 && cur >= 0x100000U && (cur & 7U) == 0U) {
+                uint64_t saved_rbp = *(const uint64_t*)(uintptr_t)cur;
+                uint64_t ret = *(const uint64_t*)(uintptr_t)(cur + 8U);
+                if (ret == 0U) break;
+                ow_crash_hex64(hx, ret);
+                ow_ksnprintf(line, sizeof(line), "  #%d  [0x%s] at kernel:0:0  <frame %d>", 3 + depth, hx, depth);
+                ow_crash_puts_both(row, line, OW_CRASH_ATTR_DIM);
+                if (saved_rbp <= cur) break;
+                cur = saved_rbp;
+                depth++;
+            }
+        }
+    }
+}
+
 void OwHalCrashScreen(const char* Name, uint32_t Code) {
     OwHalCrashScreenState(Name, Code, OW_CRASH_RECOVERY_NOT_ATTEMPTED,
-                          OW_CRASH_RECOVERY_NOT_ATTEMPTED, false);
+                          OW_CRASH_RECOVERY_NOT_ATTEMPTED, false, (const void*)0);
 }
 
 void OwHalCrashScreenState(const char* Name, uint32_t Code,
                            ow_crash_recovery_status_t RecoveryStatus,
                            ow_crash_recovery_status_t TelemetryStatus,
-                           bool ResetRequested) {
+                           bool ResetRequested, const void* Frame) {
     const char* msg;
-    char line[80];
+    const char* safe_name;
+    char line[160];
     char code[16];
     uint32_t v;
     int i;
     uint32_t lo, hi;
+    uint8_t row = 0;
+    const ow_hal_frame_t* frame = (const ow_hal_frame_t*)Frame;
+
+    (void)RecoveryStatus;
+    (void)TelemetryStatus;
+    (void)ResetRequested;
+    (void)g_crash_autoreboot;
+    (void)g_crash_kdump;
 
 #if defined(__aarch64__)
     /* AArch64: virtual counter CNTPCT_EL0. */
@@ -186,59 +292,31 @@ void OwHalCrashScreenState(const char* Name, uint32_t Code,
 #else
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
 #endif
-    msg = OwCrashPickDiagnosticMessage(
-        (((uint64_t)hi << 32) | (uint64_t)lo) ^ ((uint64_t)Code << 16),
-        g_crash_autoreboot, g_crash_kdump, RecoveryStatus, TelemetryStatus,
-        ResetRequested);
+    msg = ow_crash_pick_banhammer_msg((((uint64_t)hi << 32) | (uint64_t)lo) ^ ((uint64_t)Code << 16));
+    safe_name = (Name && *Name) ? Name : "UNKNOWN_BANCODE";
 
     OwHalVgaClearAll(OW_CRASH_ATTR_BLACK);
 
-    {
-        int len = 0;
-        while (msg[len] != '\0') len++;
-        if (len > 78) {
-            int split = 78;
-            while (split > 0 && msg[split] != ' ') split--;
-            if (split == 0) split = 78;
-            char part1[80], part2[80];
-            int j;
-            for (j = 0; j < split && j < 79; j++) part1[j] = msg[j];
-            part1[j] = '\0';
-            int start2 = (msg[split] == ' ') ? split + 1 : split;
-            for (j = 0; msg[start2 + j] != '\0' && j < 79; j++) part2[j] = msg[start2 + j];
-            part2[j] = '\0';
-            OwHalVgaDrawText(0, 1, part1, OW_CRASH_ATTR_WHITE);
-            OwHalVgaDrawText(1, 1, part2, OW_CRASH_ATTR_WHITE);
-        } else {
-            OwHalVgaDrawText(0, 1, msg, OW_CRASH_ATTR_WHITE);
-        }
-    }
+    /* Linux-like panic header */
+    ow_ksnprintf(line, sizeof(line), "Kernel panic - not syncing: %s", msg);
+    ow_crash_puts_both(&row, line, OW_CRASH_ATTR_RED);
+
     v = Code;
     for (i = 7; i >= 0; i--) { code[i] = ow_hex_upper[v & 0xF]; v >>= 4; }
     code[8] = '\0';
-    ow_ksnprintf(line, sizeof(line), "B+ U+%s (%s)", code, Name ? Name : "System Fault");
-    OwHalVgaDrawText(2, 1, line, OW_CRASH_ATTR_WHITE);
+    ow_ksnprintf(line, sizeof(line), "BANcode: B+ U+%s (%s)", code, safe_name);
+    ow_crash_puts_both(&row, line, OW_CRASH_ATTR_WHITE);
 
-    for (i = 0; i < OW_CRASH_RING_ROWS; i++) {
-        OwHalVgaDrawText((uint8_t)(OW_CRASH_RING_TOP + i), OW_CRASH_RING_COL,
-                         ow_crash_ring[i], OW_CRASH_ATTR_RED);
-    }
+    ow_ksnprintf(line, sizeof(line), "CPU: 0  Comm: kernel  Not tainted  (OpenWindows)");
+    ow_crash_puts_both(&row, line, OW_CRASH_ATTR_DIM);
 
-    OwHalVgaDrawText(21, 34, "SYSTEM HALTED", OW_CRASH_ATTR_WHITE);
+    ow_crash_puts_both(&row, "", OW_CRASH_ATTR_DIM);
 
-    /* Also emit crash screen banner to UART serial terminal */
-    OwHalUartWriteString("\r\n========================================================================\r\n");
-    OwHalUartWriteString(msg);
-    OwHalUartWriteString("\r\n\r\n");
-    OwHalUartWriteString(line);
-    OwHalUartWriteString("\r\n\r\n");
-    for (i = 0; i < OW_CRASH_RING_ROWS; i++) {
-        OwHalUartWriteString("                       ");
-        OwHalUartWriteString(ow_crash_ring[i]);
-        OwHalUartWriteString("\r\n");
-    }
-    OwHalUartWriteString("\r\n                                SYSTEM HALTED\r\n");
-    OwHalUartWriteString("========================================================================\r\n");
+    ow_crash_backtrace(&row, frame);
+
+    ow_crash_puts_both(&row, "", OW_CRASH_ATTR_DIM);
+    ow_ksnprintf(line, sizeof(line), "---[ end Kernel panic - not syncing: %s U+%s ]---", safe_name, code);
+    ow_crash_puts_both(&row, line, OW_CRASH_ATTR_RED);
 }
 
 /* ---- Common interrupt handler --------------------------------------------
@@ -338,7 +416,8 @@ void OwHalCommonInterruptHandler(ow_hal_frame_t* Frame) {
         }
     }
 
-    OwHalCrashScreen(Name, vec);
+    OwHalCrashScreenState(Name, vec, OW_CRASH_RECOVERY_NOT_ATTEMPTED,
+                          OW_CRASH_RECOVERY_NOT_ATTEMPTED, false, (const void*)Frame);
 
     for (;;) {
 #if defined(__aarch64__)
