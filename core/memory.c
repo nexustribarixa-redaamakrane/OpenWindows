@@ -762,6 +762,8 @@ OW_STATUS OwMemMapPage(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags) 
 
   if (!pml4) return OW_ERR_NULL_POINTER;
   if (va & (OW_PAGE_SIZE - 1u)) return OW_ERR_INVALID_PARAM;
+  if (pa & (OW_PAGE_SIZE - 1u)) return OW_ERR_INVALID_PARAM;
+  if ((pa & ~OW_PAGE_ADDR_MASK) != 0u) return OW_ERR_INVALID_PARAM;
   /* PS/A/D are hardware-owned; a caller asking for them is a bug. */
   if (flags & (OW_PAGE_HUGE | OW_PAGE_ACCESSED | OW_PAGE_DIRTY)) {
     return OW_ERR_INVALID_PARAM;
@@ -785,6 +787,7 @@ OW_STATUS OwMemMapPage(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags) 
 OW_STATUS OwMemUnmapPage(uint64_t pml4, uint64_t va) {
   uint64_t *pte;
   if (!pml4) return OW_ERR_NULL_POINTER;
+  if (va & (OW_PAGE_SIZE - 1u)) return OW_ERR_INVALID_PARAM;
   pte = ow_mem_walk(pml4, va, false, false);
   if (!pte || (*pte & OW_PAGE_PRESENT) == 0) return OW_ERR_NOT_FOUND;
   *pte = 0;
