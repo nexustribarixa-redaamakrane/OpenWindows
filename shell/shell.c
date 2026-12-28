@@ -114,6 +114,159 @@ static const char *const k_InitScript[] = {
 static const uint32_t k_InitScriptCount =
     (uint32_t)(sizeof(k_InitScript) / sizeof(k_InitScript[0]));
 
+/* ------------------------------------------------------------------------- */
+/* OWsh object pipeline engine (PowerShell-style: everything is an object).  */
+/* Freestanding, fixed-capacity: no heap, deterministic memory.              */
+/* ------------------------------------------------------------------------- */
+#define OWSH_PROP_MAX 8u
+#define OWSH_OBJ_MAX  64u
+#define OWSH_STAGE_MAX 8u
+
+typedef struct {
+  char name[24];
+  char value[128];
+  int64_t num;
+  bool has_num;
+} OwshProp;
+
+typedef struct {
+  char type_name[24];
+  uint32_t prop_count;
+  OwshProp props[OWSH_PROP_MAX];
+} OwshObj;
+
+typedef struct {
+  OwshObj items[OWSH_OBJ_MAX];
+  uint32_t count;
+} OwshPipeline;
+
+static void owsh_prop_set_str(OwshObj *o, const char *name, const char *value) {
+  OwshProp *p;
+  if (!o || !name || !value || o->prop_count >= OWSH_PROP_MAX) return;
+  p = &o->props[o->prop_count++];
+  ow_memset(p, 0, sizeof(*p));
+  ow_strncpy(p->name, name, sizeof(p->name));
+  p->name[sizeof(p->name) - 1] = '\0';
+  ow_strncpy(p->value, value, sizeof(p->value));
+  p->value[sizeof(p->value) - 1] = '\0';
+  p->has_num = false;
+}
+static void owsh_prop_set_int(OwshObj *o, const char *name, int64_t num) {
+  char buf[32];
+  OwshProp *p;
+  if (!o || !name || o->prop_count >= OWSH_PROP_MAX) return;
+  p = &o->props[o->prop_count++];
+  ow_memset(p, 0, sizeof(*p));
+  ow_strncpy(p->name, name, sizeof(p->name));
+  p->name[sizeof(p->name) - 1] = '\0';
+  /* simple signed decimal */
+  {
+    uint64_t v = (num < 0) ? (uint64_t)(-(num + 1)) + 1u : (uint64_t)num;
+    char tmp[32]; int i = 0, j = 0; bool neg = (num < 0);
+    if (v == 0) tmp[i++] = '0';
+    while (v > 0 && i < (int)sizeof(tmp) - 2) { tmp[i++] = (char)('0' + (v % 10u)); v /= 10u; }
+    if (neg) tmp[i++] = '-';
+    while (i > 0 && j < (int)sizeof(buf) - 1) buf[j++] = tmp[--i];
+    buf[j] = '\0';
+  }
+  ow_strncpy(p->value, buf, sizeof(p->value));
+  p->value[sizeof(p->value) - 1] = '\0';
+  p->num = num;
+  p->has_num = true;
+}
+static const OwshProp *owsh_prop_get(const OwshObj *o, const char *name) {
+  uint32_t i;
+  if (!o || !name) return (const OwshProp *)0;
+  for (i = 0; i < o->prop_count; i++) {
+    if (ow_strcmp(o->props[i].name, name) == 0) return &o->props[i];
+  }
+  return (const OwshProp *)0;
+}
+static void owsh_pipe_init(OwshPipeline *p) { if (p) p->count = 0; }
+static OwshObj *owsh_pipe_add(OwshPipeline *p, const char *type_name) {
+  OwshObj *o;
+  if (!p || p->count >= OWSH_OBJ_MAX) return (OwshObj *)0;
+  o = &p->items[p->count++];
+  ow_memset(o, 0, sizeof(*o));
+  ow_strncpy(o->type_name, type_name ? type_name : "Object", sizeof(o->type_name));
+  o->type_name[sizeof(o->type_name) - 1] = '\0';
+  return o;
+}
+
+static void owsh_render_list(const OwshPipeline *p) {
+  uint32_t i, j;
+  if (!p || p->count == 0) { ow_kprintf("(no objects)\r\n"); return; }
+  for (i = 0; i < p->count; i++) {
+    const OwshObj *o = &p->items[i];
+    ow_kprintf("\r\n[%s]\r\n", o->type_name);
+    for (j = 0; j < o->prop_count; j++) {
+      ow_kprintf("  %-16s : %s\r\n", o->props[j].name, o->props[j].value);
+    }
+  }
+}
+
+static void owsh_render_table(const OwshPipeline *p) {
+  uint32_t i, j;
+  if (!p || p->count == 0) { ow_kprintf("(no objects)\r\n"); return; }
+  /* header from first object */
+  {
+    const OwshObj *first = &p->items[0];
+    for (j = 0; j < first->prop_count; j++) {
+      ow_kprintf("%-16s ", first->props[j].name);
+    }
+    ow_kprintf("\r\n");
+    for (j = 0; j < first->prop_count; j++) {
+      ow_kprintf("---------------- ");
+    }
+    ow_kprintf("\r\n");
+  }
+  for (i = 0; i < p->count; i++) {
+    const OwshObj *o = &p->items[i];
+    const OwshObj *first = &p->items[0];
+    for (j = 0; j < first->prop_count; j++) {
+      const OwshProp *prop = owsh_prop_get(o, first->props[j].name);
+      ow_kprintf("%-16s ", prop ? prop->value : "");
+    }
+    ow_kprintf("\r\n");
+  }
+  ow_kprintf("\r\nCount: %u object(s)\r\n", (unsigned)p->count);
+}
+
+static void owsh_trim(char *s) {
+  char *start = s;
+  char *end;
+  size_t len;
+  if (!s) return;
+  while (*start == ' ' || *start == '\t') start++;
+  end = start + ow_strlen(start);
+  while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) end--;
+  len = (size_t)(end - start);
+  if (start != s) {
+    size_t i; for (i = 0; i < len; i++) s[i] = start[i];
+  }
+  s[len] = '\0';
+}
+
+/* Split a line into pipeline stages by '|'. Returns stage count. */
+static uint32_t owsh_split_pipeline(char *line, char *stages[], uint32_t max_stages) {
+  uint32_t count = 0;
+  char *p = line;
+  if (!line || !stages || max_stages == 0) return 0;
+  stages[count++] = p;
+  while (*p && count < max_stages) {
+    if (*p == '|') {
+      *p = '\0';
+      stages[count++] = p + 1;
+    }
+    p++;
+  }
+  /* trim each stage */
+  {
+    uint32_t i; for (i = 0; i < count; i++) owsh_trim(stages[i]);
+  }
+  return count;
+}
+
 /* Return the raw remainder of the line after a token (spaces intact). */
 static char *shell_tail_after(const char *token) {
   const char *end;
@@ -605,6 +758,7 @@ void OwShellPrintBanner(void) {
 
 void OwShellPrintHelp(void) {
   ow_kprintf("OWsh commands (PowerShell-style, Verb-Noun). Legacy names also accepted.\r\n");
+  ow_kprintf("Object pipeline: cmdlet | Where-Object Prop Value | Select-Object P1,P2 | Format-Table/List\r\n");
   ow_kprintf("\r\n");
   ow_kprintf("  Get-Help                 (help, ?)          Show this command list\r\n");
   ow_kprintf("  Get-Status               (status)           Show system/object state\r\n");
@@ -772,6 +926,193 @@ static bool shell_cd_apply(const char *path) {
   return true;
 }
 
+/* Execute one pipeline stage. Returns true if handled. */
+static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *out, bool is_last) {
+  char buf[256];
+  char *cmd;
+  char *arg1;
+  char *arg2;
+  uint32_t i;
+  if (!stage || !out) return false;
+  owsh_pipe_init(out);
+  ow_strncpy(buf, stage, sizeof(buf));
+  buf[sizeof(buf) - 1] = '\0';
+  owsh_trim(buf);
+  if (buf[0] == '\0') return true;
+  cmd = ow_strtok(buf, " ");
+  if (!cmd) return true;
+  /* normalize aliases for pipeline use */
+  if (ow_strcmp(cmd, "Get-Status") == 0) cmd = "status";
+  else if (ow_strcmp(cmd, "Get-Location") == 0 || ow_strcmp(cmd, "gl") == 0 || ow_strcmp(cmd, "pwd") == 0) cmd = "pwd";
+  else if (ow_strcmp(cmd, "Get-ChildItem") == 0 || ow_strcmp(cmd, "gci") == 0 || ow_strcmp(cmd, "ls") == 0 || ow_strcmp(cmd, "dir") == 0) cmd = "ls";
+  else if (ow_strcmp(cmd, "Get-Date") == 0) cmd = "date";
+  else if (ow_strcmp(cmd, "Get-Acpi") == 0) cmd = "acpi";
+  else if (ow_strcmp(cmd, "Get-Runlevel") == 0) cmd = "runlevel";
+  else if (ow_strcmp(cmd, "ft") == 0) cmd = "Format-Table";
+  else if (ow_strcmp(cmd, "fl") == 0) cmd = "Format-List";
+  else if (ow_strcmp(cmd, "select") == 0) cmd = "Select-Object";
+  else if (ow_strcmp(cmd, "where") == 0 || ow_strcmp(cmd, "?") == 0) cmd = "Where-Object";
+  else if (ow_strcmp(cmd, "oh") == 0) cmd = "Out-Host";
+
+  /* formatters / consumers */
+  if (ow_strcmp(cmd, "Format-Table") == 0) { owsh_render_table(in); return true; }
+  if (ow_strcmp(cmd, "Format-List") == 0) { owsh_render_list(in); return true; }
+  if (ow_strcmp(cmd, "Out-Host") == 0) { owsh_render_table(in); return true; }
+  if (ow_strcmp(cmd, "Select-Object") == 0) {
+    /* Select-Object PropA,PropB or single prop; projects properties */
+    arg1 = ow_strtok((void *)0, " ");
+    if (!arg1) { *out = *in; return true; }
+    for (i = 0; i < in->count && out->count < OWSH_OBJ_MAX; i++) {
+      OwshObj *src = &in->items[i];
+      OwshObj *dst = owsh_pipe_add(out, src->type_name);
+      char propsel[128];
+      char *pname;
+      if (!dst) break;
+      ow_strncpy(propsel, arg1, sizeof(propsel)); propsel[sizeof(propsel)-1] = '\0';
+      pname = ow_strtok(propsel, ",");
+      while (pname) {
+        const OwshProp *p = owsh_prop_get(src, pname);
+        if (p) {
+          if (p->has_num) owsh_prop_set_int(dst, p->name, p->num);
+          else owsh_prop_set_str(dst, p->name, p->value);
+        }
+        pname = ow_strtok((void *)0, ",");
+      }
+      if (dst->prop_count == 0) { /* fallback: copy whole object */ *dst = *src; }
+    }
+    return true;
+  }
+  if (ow_strcmp(cmd, "Where-Object") == 0) {
+    /* Where-Object Name Value  (simple equality) */
+    arg1 = ow_strtok((void *)0, " ");
+    arg2 = ow_strtok((void *)0, " ");
+    if (!arg1 || !arg2) { *out = *in; return true; }
+    for (i = 0; i < in->count && out->count < OWSH_OBJ_MAX; i++) {
+      const OwshProp *p = owsh_prop_get(&in->items[i], arg1);
+      if (p && ow_strcmp(p->value, arg2) == 0) {
+        out->items[out->count++] = in->items[i];
+      }
+    }
+    return true;
+  }
+
+  /* producers (emit objects) */
+  if (ow_strcmp(cmd, "status") == 0) {
+    OwshObj *o = owsh_pipe_add(out, "SystemStatus");
+    uint64_t fwb = OwMemFirmwareBytes();
+    if (!o) return true;
+    owsh_prop_set_int(o, "KernelPagesUsed", (int64_t)OwMemPagesUsed());
+    owsh_prop_set_int(o, "KernelPagesTotal", (int64_t)OwMemPagesTotal());
+    owsh_prop_set_int(o, "FirmwareMiB", (int64_t)(fwb / (1024ULL * 1024ULL)));
+    owsh_prop_set_str(o, "VfsPrimary", OwVfsIsPrimaryMounted() ? "Mounted" : "NotMounted");
+    owsh_prop_set_str(o, "VfsSecure", OwVfsIsSecureMounted() ? "Mounted" : "NotMounted");
+    owsh_prop_set_str(o, "Cwd", g_CwdPath);
+    if (is_last) owsh_render_table(out);
+    return true;
+  }
+  if (ow_strcmp(cmd, "pwd") == 0) {
+    OwshObj *o = owsh_pipe_add(out, "PathInfo");
+    if (!o) return true;
+    owsh_prop_set_str(o, "Path", g_CwdPath);
+    owsh_prop_set_int(o, "Inode", (int64_t)g_CwdInode);
+    if (is_last) owsh_render_table(out);
+    return true;
+  }
+  if (ow_strcmp(cmd, "runlevel") == 0) {
+    arg1 = ow_strtok((void *)0, " ");
+    if (!arg1 || ow_strcmp(arg1, "status") == 0) {
+      const OW_RUNLEVEL_DEF *rl = OwRunlevelCurrent();
+      OwshObj *o = owsh_pipe_add(out, "Runlevel");
+      if (!o) return true;
+      owsh_prop_set_int(o, "Level", rl ? (int64_t)rl->Level : 0);
+      owsh_prop_set_str(o, "Name", rl ? rl->Name : "?");
+      owsh_prop_set_int(o, "Target", (int64_t)OwRunlevelGetTarget());
+      owsh_prop_set_int(o, "Transitions", (int64_t)OwRunlevelTransitions());
+      if (is_last) owsh_render_table(out);
+      return true;
+    }
+    return false; /* let legacy handle list/features/set */
+  }
+  if (ow_strcmp(cmd, "acpi") == 0) {
+    OwshObj *o = owsh_pipe_add(out, "AcpiStatus");
+    if (!o) return true;
+    owsh_prop_set_str(o, "Present", "SeeAcpi"); /* detailed ACPI handled by legacy */
+    /* fallback to legacy output for now by not claiming if not piped into formatter */
+    (void)o; out->count = 0; return false;
+  }
+  if (ow_strcmp(cmd, "date") == 0) {
+    /* let legacy handler print; no structured object source yet */
+    return false;
+  }
+  if (ow_strcmp(cmd, "ls") == 0) {
+    /* enumerate directory into objects */
+    char *target = ow_strtok((void *)0, " ");
+    uint32_t inode = g_CwdInode;
+    char path[sizeof(g_CwdPath)];
+    OW_STATUS lst;
+    uint32_t count = 0;
+    ow_strncpy(path, g_CwdPath, sizeof(path)); path[sizeof(path)-1] = '\0';
+    if (target && !shell_resolve_path(g_CwdInode, g_CwdPath, target, &inode, path, sizeof(path))) {
+      ow_kprintf("[FS] ls '%s': no such directory\r\n", target);
+      return true;
+    }
+    /* We can get count via OwFsOwfsListIn (prints as side effect in legacy), so use status/legacy if not safe.
+       Instead emit one directory object and fall back to legacy for full listing to avoid duplicate prints. */
+    lst = OwFsOwfsListIn(inode, &count);
+    if (ow_status_success(lst)) {
+      OwshObj *o = owsh_pipe_add(out, "DirectoryListing");
+      if (o) {
+        owsh_prop_set_str(o, "Path", path);
+        owsh_prop_set_int(o, "Entries", (int64_t)count);
+        owsh_prop_set_int(o, "Inode", (int64_t)inode);
+      }
+      /* also print legacy line for compatibility */
+      ow_kprintf("[FS] %s: %u entr%s\r\n", path, count, count == 1u ? "y" : "ies");
+      if (is_last && out->count > 0) { /* object already represented by printed line; don't double-render */ }
+      out->count = 0; /* keep legacy-visible */
+      return true;
+    }
+    ow_kprintf("[FS] ls %s: FAILED (code 0x%X)\r\n", path, (unsigned int)lst);
+    return true;
+  }
+
+  return false; /* not handled here; legacy dispatch may handle */
+}
+
+/* Run a command line through the pipeline engine. Returns true if handled. */
+static bool owsh_run_pipeline(char *line) {
+  char *stages[OWSH_STAGE_MAX];
+  uint32_t n;
+  uint32_t i;
+  OwshPipeline pipes[2];
+  uint32_t cur = 0;
+  bool has_pipe = false;
+  char *p;
+  if (!line) return false;
+  for (p = line; *p; p++) { if (*p == '|') { has_pipe = true; break; } }
+  if (!has_pipe) return false; /* no pipeline => legacy path */
+
+  n = owsh_split_pipeline(line, stages, OWSH_STAGE_MAX);
+  owsh_pipe_init(&pipes[0]);
+  owsh_pipe_init(&pipes[1]);
+  for (i = 0; i < n; i++) {
+    OwshPipeline *in = &pipes[cur];
+    OwshPipeline *out = &pipes[cur ^ 1u];
+    bool is_last = (i + 1u == n);
+    if (!owsh_exec_stage(stages[i], in, out, is_last)) {
+      /* unknown stage in pipeline: warn and stop */
+      ow_kprintf("[OWSH] pipeline stage not supported as object cmdlet: %s\r\n", stages[i]);
+      return true;
+    }
+    cur ^= 1u;
+  }
+  /* if last stage produced objects but didn't render (e.g. piped to nothing), render table */
+  if (pipes[cur].count > 0) {
+    owsh_render_table(&pipes[cur]);
+  }
+  return true;
+}
+
 OW_STATUS OwShellRun(void) {
   g_ShellRunning = true;
   g_AutoIdx = 0;
@@ -808,7 +1149,22 @@ OW_STATUS OwShellRun(void) {
       continue;
 
     {
-      char *cmd = ow_strtok(g_CmdLine, " ");
+      char *cmd;
+      /* Pipeline path: if the line contains '|', run the object pipeline engine. */
+      {
+        bool has_pipe = false;
+        const char *pp;
+        for (pp = g_CmdLine; *pp; pp++) { if (*pp == '|') { has_pipe = true; break; } }
+        if (has_pipe) {
+          char pipebuf[512];
+          ow_strncpy(pipebuf, g_CmdLine, sizeof(pipebuf));
+          pipebuf[sizeof(pipebuf) - 1] = '\0';
+          if (owsh_run_pipeline(pipebuf)) continue;
+          /* if not handled, fall through to legacy (shouldn't happen) */
+        }
+      }
+
+      cmd = ow_strtok(g_CmdLine, " ");
       if (!cmd)
         continue;
 
