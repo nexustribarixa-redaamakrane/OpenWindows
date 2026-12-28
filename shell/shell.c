@@ -596,65 +596,51 @@ void OwShellPrintBanner(void) {
   ow_kprintf("\r\n");
   ow_kprintf("================================================================="
              "=======\r\n");
-  ow_kprintf("            OpenWindows DEBUG SYSTEM CONTROL SHELL\r\n");
+  ow_kprintf("  OWsh - OpenWindows Shell (PowerShell-style, Ring 0)\r\n");
+  ow_kprintf("  Everything is an object.  Type 'help' for the command list.\r\n");
+  ow_kprintf("  PowerShell-style aliases: Get-Help, Get-Status, Get-ChildItem, Set-Location, ...\r\n");
   ow_kprintf("================================================================="
              "=======\r\n");
 }
 
 void OwShellPrintHelp(void) {
-  ow_kprintf("Commands:\r\n");
-  ow_kprintf("  help              - Display this menu\r\n");
-  ow_kprintf("  status            - Dump system state\r\n");
-  ow_kprintf("  runlevel          - Show current runlevel & config\r\n");
-  ow_kprintf("  runlevel list     - List all runlevel profiles (-6..6)\r\n");
-  ow_kprintf("  runlevel features - Show armed feature set\r\n");
-  ow_kprintf("  runlevel set <n>  - Switch runlevel (-6..6)\r\n");
-  ow_kprintf("  alloc <size>      - Allocate kernel frame pages (4 KiB each)\r\n");
-  ow_kprintf("  load <path> <tier>- Load driver (1/2/3)\r\n");
-  ow_kprintf("  pwd / cwd         - Print the current working directory\r\n");
-  ow_kprintf("  cd <dir|..|/>     - Change the current working directory\r\n");
-  ow_kprintf("  ls / dir [dir]    - List the current or named directory\r\n");
-  ow_kprintf("  write <name> <txt>- Create file in the root VFS catalog\r\n");
-  ow_kprintf("  read <name>       - Read file from the root VFS catalog\r\n");
-  ow_kprintf("  route <hex>       - Query route table\r\n");
-  ow_kprintf("  sucs              - Show SUCS mode\r\n");
-  ow_kprintf("  sucs <base|ext>   - Stage SUCS mode switch\r\n");
-  ow_kprintf("  sucs commit       - Apply the staged SUCS mode now (no reboot)\r\n");
-  ow_kprintf("  oktp              - Show SuperUnicode OKTP profile (SUTR-014)\r\n");
-  ow_kprintf("  locale [tag]      - Show/set SUSCIL locale (SLDF)\r\n");
-  ow_kprintf("  strata <cmd>      - STRATA: status|branch|checkout|allocate|relocate|merge|save\r\n");
-  ow_kprintf("  char <name>       - Resolve a named character sequence (SNCS) + properties\r\n");
-  ow_kprintf("  regex <pat> <txt> - SUSCIL regex test (SRE)\r\n");
-  ow_kprintf("  find <pattern>    - Regex-filtered CWD listing (collation order)\r\n");
-  ow_kprintf("  date              - SUSCIL date/time of the uptime clock\r\n");
-  ow_kprintf("  money <amt> [ccy] - SUSCIL currency formatting\r\n");
-  ow_kprintf("  fold <text>       - Transliteration fold (SUSICL)\r\n");
-  ow_kprintf("  hostname [name]   - Show/set SIDN-validated local hostname\r\n");
-  ow_kprintf("  link <text>       - SULDF link scan\r\n");
-  ow_kprintf("  vip mount <vol> <sector> <label> - Register volume\r\n");
-  ow_kprintf("  vip resolve <vol> - Resolve volume base LBA\r\n");
-  ow_kprintf("  vip index <path> <sector> <flags> - Insert FVIP entry\r\n");
-  ow_kprintf("  vip lookup <path> - Lookup FVIP entry\r\n");
-  ow_kprintf("  vip verify        - Verify FVIP index integrity\r\n");
-  ow_kprintf("  fs format [label] - Format OWFS primary volume\r\n");
-  ow_kprintf("  fs mount          - Mount OWFS primary volume\r\n");
-  ow_kprintf("  fs umount         - Unmount OWFS primary volume\r\n");
-  ow_kprintf("  fs mkdir <name>   - Create catalog in root\r\n");
-  ow_kprintf("  fs create <name>  - Create file in root\r\n");
-  ow_kprintf("  fs write <name> <txt> - Write file in root\r\n");
-  ow_kprintf("  fs read <name>    - Read root file\r\n");
-  ow_kprintf("  fs list           - List root catalog (OWFS)\r\n");
-  ow_kprintf("  fs status         - OWFS/USFS volume status\r\n");
-  ow_kprintf("  trap <vector>     - CPU exception trap "
-             "(#DE/#GP/#PF/#UD/#SS/#DF/#BP)\r\n");
-  ow_kprintf("  nuke <hex>        - Manual KeDropBanHammer\r\n");
-  ow_kprintf(
-      "  shutdown/poweroff - RC shutdown sequence then ACPI S5 power-off\r\n");
-  ow_kprintf(
-      "  reboot            - RC shutdown sequence then software reset\r\n");
-  ow_kprintf("  acpi              - Show ACPI firmware-table status\r\n");
-  ow_kprintf("  exit              - Shutdown kernel (RC sequence + ACPI "
-             "power-off)\r\n");
+  ow_kprintf("OWsh commands (PowerShell-style, Verb-Noun). Legacy names also accepted.\r\n");
+  ow_kprintf("\r\n");
+  ow_kprintf("  Get-Help                 (help, ?)          Show this command list\r\n");
+  ow_kprintf("  Get-Status               (status)           Show system/object state\r\n");
+  ow_kprintf("  Get-Runlevel             (runlevel)         Show current runlevel & config\r\n");
+  ow_kprintf("  Get-Runlevel list        (runlevel list)    List runlevel profiles (-6..6)\r\n");
+  ow_kprintf("  Get-Runlevel features    (runlevel features) Show armed feature set\r\n");
+  ow_kprintf("  runlevel set <n>                           Switch runlevel (-6..6)\r\n");
+  ow_kprintf("  alloc <size>                               Allocate kernel frame pages (4 KiB)\r\n");
+  ow_kprintf("  load <path> <tier>                         Load driver (1/2/3)\r\n");
+  ow_kprintf("  Get-Location             (pwd, gl)          Print working directory object\r\n");
+  ow_kprintf("  Set-Location <path>      (cd, sl)           Change working directory\r\n");
+  ow_kprintf("  Get-ChildItem [dir]      (ls, dir, gci)     List directory entries\r\n");
+  ow_kprintf("  Set-Content <name> <txt> (write, sc)        Write file content (VFS)\r\n");
+  ow_kprintf("  Get-Content <name>       (read, gc, cat)    Read file content (VFS)\r\n");
+  ow_kprintf("  route <hex>                                Query route table\r\n");
+  ow_kprintf("  sucs [base|ext|commit]                     Show/stage/apply SUCS mode\r\n");
+  ow_kprintf("  oktp                                       Show SuperUnicode OKTP profile\r\n");
+  ow_kprintf("  locale [tag]                               Show/set SUSCIL locale (SLDF)\r\n");
+  ow_kprintf("  strata <cmd>                               STRATA status|branch|checkout|...\r\n");
+  ow_kprintf("  Get-Char <name>          (char)             Resolve named char sequence\r\n");
+  ow_kprintf("  Select-String <pat> <txt>(regex)            SUSCIL regex test (SRE)\r\n");
+  ow_kprintf("  find <pattern>                             Regex-filtered CWD listing\r\n");
+  ow_kprintf("  Get-Date                 (date)             SUSCIL date/time\r\n");
+  ow_kprintf("  Format-Money <amt> [ccy] (money)            SUSCIL currency formatting\r\n");
+  ow_kprintf("  fold <text>                                Transliteration fold (SUSICL)\r\n");
+  ow_kprintf("  Get-Hostname [name]      (hostname)         Show/set SIDN-validated hostname\r\n");
+  ow_kprintf("  link <text>                                SULDF link scan\r\n");
+  ow_kprintf("  Get-Vip mount|resolve|index|lookup|verify  (vip ...) UniVIP/FVIP ops\r\n");
+  ow_kprintf("  Get-Fs format|mount|umount|mkdir|create|write|read|list|status (fs ...)\r\n");
+  ow_kprintf("  Invoke-Trap <vector>     (trap)             CPU exception trap (diagnostic)\r\n");
+  ow_kprintf("  nuke <hex>                                 Manual KeDropBanHammer\r\n");
+  ow_kprintf("  Get-Acpi                 (acpi)             Show ACPI firmware-table status\r\n");
+  ow_kprintf("  Clear-Host               (clear, cls)       Clear screen\r\n");
+  ow_kprintf("  Stop-Computer            (shutdown)         RC shutdown then ACPI S5 power-off\r\n");
+  ow_kprintf("  Restart-Computer         (reboot)           RC shutdown then software reset\r\n");
+  ow_kprintf("  Exit-Shell               (exit, quit)       Exit OWsh / shutdown kernel\r\n");
   ow_kprintf("================================================================="
              "=======\r\n\r\n");
 }
@@ -806,14 +792,14 @@ OW_STATUS OwShellRun(void) {
         g_AutoIdx = k_InitScriptCount;
         continue;
       }
-      ow_kprintf("ow-krnl> %s\r\n", k_InitScript[g_AutoIdx]);
+      ow_kprintf("PS OW:%s> %s\r\n", g_CwdPath, k_InitScript[g_AutoIdx]);
       if (ow_strlen(k_InitScript[g_AutoIdx]) < sizeof(g_CmdLine)) {
         ow_memcpy(g_CmdLine, k_InitScript[g_AutoIdx],
                   ow_strlen(k_InitScript[g_AutoIdx]) + 1);
       }
       g_AutoIdx++;
     } else {
-      ow_kprintf("ow-krnl> ");
+      ow_kprintf("PS OW:%s> ", g_CwdPath);
       OwHalVgaFlushLine();
       shell_read_line();
     }
@@ -826,8 +812,36 @@ OW_STATUS OwShellRun(void) {
       if (!cmd)
         continue;
 
+      /* OWsh PowerShell-style aliases (canonical dispatch remains below).
+       * Everything is an object: Verb-Noun names are first-class. */
+      if (ow_strcmp(cmd, "Get-Help") == 0 || ow_strcmp(cmd, "?") == 0) cmd = "help";
+      else if (ow_strcmp(cmd, "Get-Status") == 0 || ow_strcmp(cmd, "Show-Status") == 0) cmd = "status";
+      else if (ow_strcmp(cmd, "Get-Location") == 0 || ow_strcmp(cmd, "gl") == 0 || ow_strcmp(cmd, "pwd") == 0) cmd = "pwd";
+      else if (ow_strcmp(cmd, "Set-Location") == 0 || ow_strcmp(cmd, "sl") == 0 || ow_strcmp(cmd, "chdir") == 0) cmd = "cd";
+      else if (ow_strcmp(cmd, "Get-ChildItem") == 0 || ow_strcmp(cmd, "gci") == 0 || ow_strcmp(cmd, "ls") == 0 || ow_strcmp(cmd, "dir") == 0) cmd = "ls";
+      else if (ow_strcmp(cmd, "Get-Content") == 0 || ow_strcmp(cmd, "gc") == 0 || ow_strcmp(cmd, "cat") == 0 || ow_strcmp(cmd, "type") == 0) cmd = "read";
+      else if (ow_strcmp(cmd, "Set-Content") == 0 || ow_strcmp(cmd, "sc") == 0) cmd = "write";
+      else if (ow_strcmp(cmd, "New-Item") == 0 || ow_strcmp(cmd, "ni") == 0) cmd = "fs";
+      else if (ow_strcmp(cmd, "Get-Date") == 0) cmd = "date";
+      else if (ow_strcmp(cmd, "Clear-Host") == 0 || ow_strcmp(cmd, "cls") == 0 || ow_strcmp(cmd, "clear") == 0) cmd = "clear";
+      else if (ow_strcmp(cmd, "Get-Runlevel") == 0) cmd = "runlevel";
+      else if (ow_strcmp(cmd, "Get-Acpi") == 0) cmd = "acpi";
+      else if (ow_strcmp(cmd, "Stop-Computer") == 0 || ow_strcmp(cmd, "shutdown") == 0 || ow_strcmp(cmd, "poweroff") == 0) cmd = "shutdown";
+      else if (ow_strcmp(cmd, "Restart-Computer") == 0 || ow_strcmp(cmd, "reboot") == 0) cmd = "reboot";
+      else if (ow_strcmp(cmd, "Invoke-Trap") == 0) cmd = "trap";
+      else if (ow_strcmp(cmd, "Get-Vip") == 0) cmd = "vip";
+      else if (ow_strcmp(cmd, "Get-Volume") == 0 || ow_strcmp(cmd, "Get-Fs") == 0) cmd = "fs";
+      else if (ow_strcmp(cmd, "Resolve-Char") == 0 || ow_strcmp(cmd, "Get-Char") == 0) cmd = "char";
+      else if (ow_strcmp(cmd, "Find-String") == 0 || ow_strcmp(cmd, "Select-String") == 0) cmd = "regex";
+      else if (ow_strcmp(cmd, "Get-Money") == 0 || ow_strcmp(cmd, "Format-Money") == 0) cmd = "money";
+      else if (ow_strcmp(cmd, "Get-Hostname") == 0 || ow_strcmp(cmd, "Set-Hostname") == 0) cmd = "hostname";
+      else if (ow_strcmp(cmd, "Exit-Shell") == 0 || ow_strcmp(cmd, "quit") == 0) cmd = "exit";
+
       if (ow_strcmp(cmd, "help") == 0) {
         OwShellPrintHelp();
+      } else if (ow_strcmp(cmd, "clear") == 0) {
+        /* Clear screen (ANSI) + home; keep prompt pwsh-style. */
+        ow_kprintf("\x1b[2J\x1b[H");
       } else if (ow_strcmp(cmd, "exit") == 0) {
         ow_kprintf("[SHUTDOWN] Exiting...\r\n");
         g_ShellRunning = false;

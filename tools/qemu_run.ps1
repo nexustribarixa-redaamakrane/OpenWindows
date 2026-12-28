@@ -143,7 +143,7 @@ if ($Emergency) {
 # 1) Wait for the kernel to finish its auto-init script and reach the
 #    interactive shell prompt (the prompt is echoed with no trailing newline).
 Write-Host "Waiting for the interactive shell prompt..."
-if (-not (Wait-For -Pattern "ow-krnl> \z" -Seconds 120)) {
+if (-not (Wait-For -Pattern "(?:PS OW:.*> |ow-krnl> )\z" -Seconds 120)) {
     Write-Host "[FAIL] shell never reached interactive prompt (boot did not pass owinit gate)"
     $failed = $true
 }
@@ -228,7 +228,7 @@ if (-not $client) {
 }
 $stream = $client.GetStream()
 
-if (-not (Wait-For -Pattern "ow-krnl> \z" -Seconds 120)) {
+if (-not (Wait-For -Pattern "(?:PS OW:.*> |ow-krnl> )\z" -Seconds 120)) {
     Write-Host "[FAIL] phase 2: prompt never reached"
     $failed = $true
 }
