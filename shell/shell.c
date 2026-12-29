@@ -955,6 +955,8 @@ void OwShellPrintHelp(void) {
   ow_kprintf("OWsh commands (PowerShell-style, Verb-Noun). Legacy names also accepted.\r\n");
   ow_kprintf("Pipeline: obj | Where-Object Prop -eq Val | Select-Object P1,P2 | Sort-Object P | Format-Table/List\r\n");
   ow_kprintf("Engine: Get-Command Get-Variable Set-Variable Get-Member ForEach-Object Measure-Object (no .NET)\r\n");
+  ow_kprintf("Language: $x = v; if ($x -eq v) { ... } elseif (...) { ... } else { ... }; while (...) { ... }\r\n");
+  ow_kprintf("          foreach ($i in a,b,c) { ... }; function Name { ... }; break/continue/return\r\n");
   ow_kprintf("\r\n");
   ow_kprintf("  Get-Help                 (help, ?)          Show this command list\r\n");
   ow_kprintf("  Get-Status               (status)           Show system/object state\r\n");
@@ -1321,6 +1323,228 @@ static bool owsh_run_pipeline(char *line) {
   return true;
 }
 
+/* ------------------------------------------------------------------------- */
+/* OWsh language runtime (structured, PowerShell-inspired, no .NET)           */
+/* Supports: assignment, if/elseif/else, while, foreach, function, break,     */
+/* continue, return, script blocks, and command/pipeline statements.          */
+/* ------------------------------------------------------------------------- */
+#define OWSH_FN_MAX 8u
+#define OWSH_FN_BODY 1024u
+#define OWSH_SCRIPT_MAX 2048u
+
+typedef struct { char name[32]; char params[64]; char body[OWSH_FN_BODY]; bool used; } OwshFunc;
+static OwshFunc g_OwshFuncs[OWSH_FN_MAX];
+static int g_OwshDepth = 0;
+
+typedef struct { bool break_set; bool continue_set; bool return_set; int exit_code; } OwshFlow;
+
+static OwshFunc *owsh_fn_find(const char *name) {
+  uint32_t i; for (i=0;i<OWSH_FN_MAX;i++) if (g_OwshFuncs[i].used && owsh_eqi(g_OwshFuncs[i].name,name)) return &g_OwshFuncs[i];
+  return (OwshFunc*)0;
+}
+static void owsh_fn_define(const char *name, const char *params, const char *body) {
+  OwshFunc *f = owsh_fn_find(name); uint32_t i;
+  if (!f) { for (i=0;i<OWSH_FN_MAX;i++) if (!g_OwshFuncs[i].used) { f=&g_OwshFuncs[i]; break; } }
+  if (!f) { ow_kprintf("[OWSH] function table full\r\n"); return; }
+  ow_memset(f,0,sizeof(*f)); f->used=true;
+  ow_strncpy(f->name,name,sizeof(f->name)); f->name[sizeof(f->name)-1]='\0';
+  if (params) { ow_strncpy(f->params,params,sizeof(f->params)); f->params[sizeof(f->params)-1]='\0'; }
+  if (body) { ow_strncpy(f->body,body,sizeof(f->body)); f->body[sizeof(f->body)-1]='\0'; }
+}
+
+static bool owsh_is_true(const char *v) {
+  if (!v) return false;
+  while (*v==' '||*v=='\t') v++;
+  return !(owsh_eqi(v,"")||owsh_eqi(v,"0")||owsh_eqi(v,"False")||owsh_eqi(v,"$false"));
+}
+
+static bool owsh_eval_condition(const char *cond) {
+  char buf[256]; char toks[OWSH_TOK_MAX][128]; uint32_t nt; char lhs[128], rhs[128];
+  const char *op; OwshObj empty; ow_memset(&empty,0,sizeof(empty));
+  ow_strncpy(buf, cond, sizeof(buf)); buf[sizeof(buf)-1]='\0'; owsh_trim(buf);
+  if (buf[0]=='(') { size_t L=ow_strlen(buf); if (L>1 && buf[L-1]==')') { buf[L-1]='\0'; shell_memmove_bytes(buf, buf+1, ow_strlen(buf+1)+1); owsh_trim(buf);} }
+  nt = owsh_tokenize(buf, toks, OWSH_TOK_MAX);
+  if (nt == 0) return false;
+  if (nt == 1) { owsh_eval_expr(&empty, toks[0], lhs, sizeof(lhs)); return owsh_is_true(lhs); }
+  owsh_eval_expr(&empty, toks[0], lhs, sizeof(lhs));
+  op = toks[1];
+  if (nt >= 3) owsh_eval_expr(&empty, toks[2], rhs, sizeof(rhs)); else rhs[0]='\0';
+  if (owsh_eqi(op,"-eq")) return owsh_eqi(lhs,rhs);
+  if (owsh_eqi(op,"-ne")) return !owsh_eqi(lhs,rhs);
+  if (owsh_eqi(op,"-gt")) return (int64_t)ow_atoi(lhs) > (int64_t)ow_atoi(rhs);
+  if (owsh_eqi(op,"-lt")) return (int64_t)ow_atoi(lhs) < (int64_t)ow_atoi(rhs);
+  if (owsh_eqi(op,"-ge")) return (int64_t)ow_atoi(lhs) >= (int64_t)ow_atoi(rhs);
+  if (owsh_eqi(op,"-le")) return (int64_t)ow_atoi(lhs) <= (int64_t)ow_atoi(rhs);
+  if (owsh_eqi(op,"-like")) { OwshObj o; ow_memset(&o,0,sizeof(o)); owsh_prop_set_str(&o,"L",lhs); return owsh_obj_where_match(&o,"L","-like",rhs); }
+  return owsh_is_true(lhs);
+}
+
+static const char *owsh_find_block(const char *p, char *block, size_t cap) {
+  int depth=0; size_t n=0; bool started=false;
+  if (cap) block[0]='\0';
+  while (*p) {
+    if (*p=='{') { depth++; if (started && n+1<cap) block[n++]=*p; started=true; p++; continue; }
+    if (*p=='}') { depth--; if (depth==0) { if (cap) block[n]='\0'; return p+1; } if (n+1<cap) block[n++]=*p; p++; continue; }
+    if (started && n+1<cap) block[n++]=*p;
+    p++;
+  }
+  if (cap) block[n]='\0';
+  return p;
+}
+
+static int owsh_exec_line(char *line, OwshFlow *flow); /* fwd */
+
+static void owsh_exec_script(const char *script, OwshFlow *flow) {
+  char buf[OWSH_SCRIPT_MAX]; const char *p; char stmt[512];
+  if (!script || !flow) return;
+  if (++g_OwshDepth > 8) { ow_kprintf("[OWSH] script nesting too deep\r\n"); g_OwshDepth--; return; }
+  ow_strncpy(buf, script, sizeof(buf)); buf[sizeof(buf)-1]='\0';
+  p = buf;
+  while (*p) {
+    size_t i=0; int brace=0; char quote=0;
+    while (*p==' '||*p=='\t'||*p=='\r'||*p=='\n'||*p==';') p++;
+    if (*p=='\0') break;
+    while (*p && i+1<sizeof(stmt)) {
+      if (quote) { if (*p==quote) quote=0; stmt[i++]=*p++; continue; }
+      if (*p=='"'||*p=='\'') { quote=*p; stmt[i++]=*p++; continue; }
+      if (*p=='{') brace++;
+      if (*p=='}') { if (brace>0) brace--; }
+      if ((brace==0) && (*p==';' || *p=='\n')) { p++; break; }
+      stmt[i++]=*p++;
+    }
+    stmt[i]='\0'; owsh_trim(stmt);
+    if (stmt[0]=='\0') continue;
+    owsh_exec_line(stmt, flow);
+    if (flow->break_set || flow->continue_set || flow->return_set) break;
+  }
+  g_OwshDepth--;
+}
+
+
+static int owsh_exec_line(char *line, OwshFlow *flow) {
+  char buf[512]; char toks[OWSH_TOK_MAX][128]; uint32_t nt;
+  if (!line || !flow) return 0;
+  ow_strncpy(buf,line,sizeof(buf)); buf[sizeof(buf)-1]='\0'; owsh_trim(buf);
+  if (buf[0]=='\0' || (buf[0]=='#')) return 0;
+
+  if (buf[0]=='$') {
+    const char *eq = ow_strchr(buf,'='); const char *sp = ow_strchr(buf,' ');
+    if (eq && (!sp || eq < sp || buf[1]!=' ')) {
+      char vname[64]; size_t nlen=0; const char *vn=buf+1; const char *valp=eq+1;
+      while (*vn==' '||*vn=='\t') vn++;
+      while (*vn && *vn!=' ' && *vn!='\t' && *vn!='=' && nlen+1<sizeof(vname)) vname[nlen++]=*vn++;
+      vname[nlen]='\0';
+      while (*valp==' '||*valp=='\t') valp++;
+      if (nlen>0) { char vbuf[256]; size_t L=ow_strlen(valp); if(L>=sizeof(vbuf))L=sizeof(vbuf)-1; ow_memcpy(vbuf,valp,L); vbuf[L]='\0'; while(L>0&&(vbuf[L-1]==' '||vbuf[L-1]=='\t'||vbuf[L-1]=='\r'||vbuf[L-1]=='\n')){vbuf[L-1]='\0';L--;} owsh_var_set(vname,vbuf); return 0; }
+    }
+  }
+
+  nt = owsh_tokenize(buf, toks, OWSH_TOK_MAX);
+  if (nt==0) return 0;
+  if (owsh_eqi(toks[0],"break")) { flow->break_set=true; return 0; }
+  if (owsh_eqi(toks[0],"continue")) { flow->continue_set=true; return 0; }
+  if (owsh_eqi(toks[0],"return")) { flow->return_set=true; if (nt>=2) flow->exit_code=(int)ow_atoi(toks[1]); return 0; }
+
+  if (owsh_eqi(toks[0],"if")) {
+    const char *pcur = buf + 2; char cond[256]; char block[OWSH_FN_BODY]; bool taken=false;
+    while (*pcur==' '||*pcur=='\t') pcur++;
+    if (*pcur=='(') { const char *e=pcur; int d=0; while(*e){ if(*e=='(')d++; else if(*e==')'){d--; if(d==0){e++; break;}} e++; } { size_t L=(size_t)(e-pcur); if(L>=sizeof(cond))L=sizeof(cond)-1; ow_memcpy(cond,pcur,L); cond[L]='\0'; pcur=e; } }
+    else { size_t L=0; while(*pcur && *pcur!='{' && L+1<sizeof(cond)) cond[L++]=*pcur++; cond[L]='\0'; }
+    while (*pcur && *pcur!='{') pcur++;
+    pcur = owsh_find_block(pcur, block, sizeof(block));
+    if (owsh_eval_condition(cond)) { owsh_exec_script(block, flow); taken=true; }
+    while (*pcur && !taken && !flow->return_set) {
+      while (*pcur==' '||*pcur=='\t'||*pcur=='\r'||*pcur=='\n') pcur++;
+      if ((pcur[0]=='e'||pcur[0]=='E')&&(pcur[1]=='l'||pcur[1]=='L')&&(pcur[2]=='s'||pcur[2]=='S')&&(pcur[3]=='e'||pcur[3]=='E')&&(pcur[4]=='i'||pcur[4]=='I')&&(pcur[5]=='f'||pcur[5]=='F')) {
+        pcur += 6; while (*pcur==' '||*pcur=='\t') pcur++;
+        if (*pcur=='(') { const char *e=pcur; int d=0; while(*e){ if(*e=='(')d++; else if(*e==')'){d--; if(d==0){e++; break;}} e++; } { size_t L=(size_t)(e-pcur); if(L>=sizeof(cond))L=sizeof(cond)-1; ow_memcpy(cond,pcur,L); cond[L]='\0'; pcur=e; } }
+        else { size_t L=0; while(*pcur && *pcur!='{' && L+1<sizeof(cond)) cond[L++]=*pcur++; cond[L]='\0'; }
+        while (*pcur && *pcur!='{') pcur++;
+        pcur = owsh_find_block(pcur, block, sizeof(block));
+        if (owsh_eval_condition(cond)) { owsh_exec_script(block, flow); taken=true; }
+      } else if ((pcur[0]=='e'||pcur[0]=='E')&&(pcur[1]=='l'||pcur[1]=='L')&&(pcur[2]=='s'||pcur[2]=='S')&&(pcur[3]=='e'||pcur[3]=='E')&&(pcur[4]==' '||pcur[4]=='\t'||pcur[4]=='{'||pcur[4]=='\r'||pcur[4]=='\n'||pcur[4]=='\0')) {
+        pcur += 4; while (*pcur && *pcur!='{') pcur++; pcur = owsh_find_block(pcur, block, sizeof(block));
+        if (!taken) { owsh_exec_script(block, flow); taken=true; }
+        break;
+      } else break;
+    }
+    return 0;
+  }
+
+  if (owsh_eqi(toks[0],"while")) {
+    const char *pcur = buf + 5; char cond[256]; char block[OWSH_FN_BODY];
+    while (*pcur==' '||*pcur=='\t') pcur++;
+    if (*pcur=='(') { const char *e=pcur; int d=0; while(*e){ if(*e=='(')d++; else if(*e==')'){d--; if(d==0){e++; break;}} e++; } { size_t L=(size_t)(e-pcur); if(L>=sizeof(cond))L=sizeof(cond)-1; ow_memcpy(cond,pcur,L); cond[L]='\0'; pcur=e; } }
+    else { size_t L=0; while(*pcur && *pcur!='{' && L+1<sizeof(cond)) cond[L++]=*pcur++; cond[L]='\0'; }
+    while (*pcur && *pcur!='{') pcur++;
+    owsh_find_block(pcur, block, sizeof(block));
+    { int guard=0; while (owsh_eval_condition(cond) && guard++ < 256 && !flow->return_set && !flow->break_set) { OwshFlow inner=*flow; inner.break_set=false; inner.continue_set=false; owsh_exec_script(block,&inner); if (inner.return_set){*flow=inner; break;} if (inner.break_set) break; } }
+    flow->break_set=false; flow->continue_set=false;
+    return 0;
+  }
+
+  if (owsh_eqi(toks[0],"foreach")) {
+    const char *pcur = buf + 7; char var[64]; char list[256]; char block[OWSH_FN_BODY]; char *item;
+    while (*pcur==' '||*pcur=='\t'||*pcur=='(') pcur++;
+    if (*pcur=='$') pcur++;
+    { size_t n=0; while(*pcur && *pcur!=' ' && *pcur!='\t' && n+1<sizeof(var)) var[n++]=*pcur++; var[n]='\0'; }
+    while (*pcur==' '||*pcur=='\t') pcur++;
+    if ((pcur[0]=='i'||pcur[0]=='I')&&(pcur[1]=='n'||pcur[1]=='N')&&(pcur[2]==' '||pcur[2]=='\t')) pcur+=2;
+    while (*pcur==' '||*pcur=='\t') pcur++;
+    { size_t n=0; while(*pcur && *pcur!=')' && *pcur!='{' && n+1<sizeof(list)) list[n++]=*pcur++; list[n]='\0'; }
+    while (*pcur && *pcur!='{') pcur++;
+    owsh_find_block(pcur, block, sizeof(block));
+    item = ow_strtok(list, ",");
+    while (item) { char it[128]; ow_strncpy(it,item,sizeof(it)); it[sizeof(it)-1]='\0'; owsh_trim(it); owsh_var_set(var,it); { OwshFlow inner=*flow; inner.break_set=false; inner.continue_set=false; owsh_exec_script(block,&inner); if(inner.return_set){*flow=inner; break;} if(inner.break_set) break; } item = ow_strtok((void*)0,","); }
+    flow->break_set=false; flow->continue_set=false;
+    return 0;
+  }
+
+  if (owsh_eqi(toks[0],"function")) {
+    const char *name = (nt>=2)?toks[1]:""; const char *pcur = ow_strchr(buf,'{'); char params[64]=""; char block[OWSH_FN_BODY];
+    const char *par = ow_strchr(buf,'('); if (par && (!pcur || par < pcur)) { const char *e=ow_strchr(par,')'); if(e){ size_t L=(size_t)(e-(par+1)); if(L>=sizeof(params))L=sizeof(params)-1; ow_memcpy(params,par+1,L); params[L]='\0'; } }
+    if (pcur) { owsh_find_block(pcur, block, sizeof(block)); if (name[0]) { owsh_fn_define(name, params, block); ow_kprintf("[OWSH] function %s defined\r\n", name); } }
+    return 0;
+  }
+
+  { OwshFunc *fn = owsh_fn_find(toks[0]); if (fn) { OwshFlow inner; ow_memset(&inner,0,sizeof(inner)); if (nt>=2) owsh_var_set("args", toks[1]); owsh_exec_script(fn->body, &inner); if (inner.return_set) flow->return_set=true; return inner.exit_code; } }
+
+  /* pipeline / command */
+  {
+    char linebuf[512]; bool has_pipe=false; char *pp;
+    ow_strncpy(linebuf, buf, sizeof(linebuf)); linebuf[sizeof(linebuf)-1]='\0';
+    for (pp=linebuf; *pp; pp++) { if (*pp=='|') { has_pipe=true; break; } }
+    if (has_pipe) { char pipebuf[512]; ow_strncpy(pipebuf, linebuf, sizeof(pipebuf)); pipebuf[sizeof(pipebuf)-1]='\0'; if (owsh_run_pipeline(pipebuf)) return 0; }
+    else {
+      OwshPipeline in,outp; char tmp[512]; char t2[OWSH_TOK_MAX][128]; uint32_t nt2; const char *cmdname;
+      ow_strncpy(tmp,linebuf,sizeof(tmp)); tmp[sizeof(tmp)-1]='\0'; owsh_trim(tmp);
+      nt2 = owsh_tokenize(tmp,t2,OWSH_TOK_MAX); cmdname = (nt2>0)?owsh_resolve(t2[0]):"";
+      if (owsh_eqi(cmdname,"Get-Command")||owsh_eqi(cmdname,"Get-Variable")||owsh_eqi(cmdname,"Set-Variable")||owsh_eqi(cmdname,"Write-Output")) {
+        owsh_pipe_init(&in); owsh_pipe_init(&outp);
+        if (owsh_exec_stage(linebuf,&in,&outp,true)) { if(outp.count>0) owsh_render_table(&outp); return 0; }
+      }
+      return -1; /* use legacy */
+    }
+  }
+  return 0;
+}
+
+static bool owsh_try_lang_runtime(char *line) {
+  char buf[OWSH_SCRIPT_MAX]; char toks[OWSH_TOK_MAX][128]; uint32_t nt; OwshFlow flow; int r;
+  if (!line) return false;
+  ow_strncpy(buf,line,sizeof(buf)); buf[sizeof(buf)-1]='\0'; owsh_trim(buf);
+  if (buf[0]=='\0') return false;
+  nt = owsh_tokenize(buf,toks,OWSH_TOK_MAX);
+  if (nt==0) return false;
+  if (owsh_eqi(toks[0],"if")||owsh_eqi(toks[0],"while")||owsh_eqi(toks[0],"foreach")||owsh_eqi(toks[0],"function")||owsh_eqi(toks[0],"return")||owsh_eqi(toks[0],"break")||owsh_eqi(toks[0],"continue") || ow_strchr(buf,'{')!=0) {
+    ow_memset(&flow,0,sizeof(flow));
+    owsh_exec_script(buf, &flow);
+    return true;
+  }
+  if (owsh_fn_find(toks[0])) { ow_memset(&flow,0,sizeof(flow)); owsh_exec_line(buf,&flow); return true; }
+  ow_memset(&flow,0,sizeof(flow)); r = owsh_exec_line(buf,&flow); if (r == -1) return false; return false;
+}
+
 OW_STATUS OwShellRun(void) {
   g_ShellRunning = true;
   g_AutoIdx = 0;
@@ -1358,7 +1582,7 @@ OW_STATUS OwShellRun(void) {
 
     {
       char *cmd;
-      /* OWsh language: $var = value assignment */
+      /* OWsh language/runtime: blocks, assignment, control flow, functions (single-line/semicolon form) */
       if (g_CmdLine[0] == '$') {
         const char *eq = ow_strchr(g_CmdLine, '=');
         if (eq) {
@@ -1367,11 +1591,12 @@ OW_STATUS OwShellRun(void) {
           while (*vn && *vn != ' ' && *vn != '\t' && *vn != '=' && nlen + 1 < sizeof(vname)) vname[nlen++] = *vn++;
           vname[nlen] = '\0';
           while (*valp == ' ' || *valp == '\t') valp++;
-          /* trim trailing copy */
           { char vbuf[256]; size_t L = ow_strlen(valp); if (L>=sizeof(vbuf)) L=sizeof(vbuf)-1; ow_memcpy(vbuf,valp,L); vbuf[L]='\0'; while (L>0 && (vbuf[L-1]==' '||vbuf[L-1]=='\t'||vbuf[L-1]=='\r'||vbuf[L-1]=='\n')) { vbuf[L-1]='\0'; L--; }
             if (nlen > 0) { owsh_var_set(vname, vbuf); ow_kprintf("[OWSH] %s = %s\r\n", vname, vbuf); continue; } }
         }
       }
+      /* Structured language runtime (if/while/foreach/function/blocks) */
+      if (owsh_try_lang_runtime(g_CmdLine)) continue;
       /* Pipeline path: if the line contains '|', run the object pipeline engine. */
       {
         bool has_pipe = false;
