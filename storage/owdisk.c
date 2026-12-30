@@ -7,6 +7,7 @@
 #include "../inc/ow_kprintf.h"
 #include "../inc/ow_superunicode.h"
 #include "owdisk.h"
+#include "../inc/ow_mem.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -247,10 +248,10 @@ static OW_STATUS owfs_list_catalog(uint32_t catalog_inode, uint32_t* out_count,
         while (j > 0 && OwSuperUnicodeCollateCompare(
                             entries[j - 1].name, entries[j - 1].name_length,
                             key.name, key.name_length) > 0) {
-            entries[j] = entries[j - 1];
+            ow_memcpy(&entries[j], &entries[j - 1], sizeof(entries[j]));
             j--;
         }
-        entries[j] = key;
+        ow_memcpy(&entries[j], &key, sizeof(entries[j]));
     }
     {
         uint32_t printed = 0;
@@ -309,10 +310,10 @@ OW_STATUS OwFsOwfsEnumIn(uint32_t catalog_inode, OWFS_ENUM_ENTRY* out_entries,
         while (j > 0 && OwSuperUnicodeCollateCompare(
                             entries[j - 1].name, entries[j - 1].name_length,
                             key.name, key.name_length) > 0) {
-            entries[j] = entries[j - 1];
+            ow_memcpy(&entries[j], &entries[j - 1], sizeof(entries[j]));
             j--;
         }
-        entries[j] = key;
+        ow_memcpy(&entries[j], &key, sizeof(entries[j]));
     }
     for (i = 0; i < count && written < max_entries; i++) {
         uint32_t nlen = entries[i].name_length;

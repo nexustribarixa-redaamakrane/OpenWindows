@@ -1272,7 +1272,7 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
       if (nt >= 4 && owsh_eqi(toks[1],"-Property")) { prop=toks[2]; op2=(nt>=5)?toks[3]:"-eq"; val2=(nt>=6)?toks[4]:""; }
       else if (nt >= 4) { prop=toks[1]; op2=toks[2]; val2=toks[3]; }
       else if (nt >= 3) { prop=toks[1]; op2="-eq"; val2=toks[2]; }
-      if (!prop||!val2) { *out = *in; return true; }
+      if (!prop||!val2) { ow_memcpy(out, in, sizeof(*out)); return true; }
       for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++) {
         if (owsh_obj_where_match(&in->items[i], prop, op2, val2)) out->items[out->count++] = in->items[i];
       }
@@ -1309,7 +1309,7 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
     bool desc = false; uint32_t a;
     if (prop && owsh_eqi(prop,"-Property")) prop = (nt>=3)?toks[2]:(const char*)0;
     if (nt>=2 && owsh_eqi(toks[nt-1],"-Descending")) desc=true;
-    *out = *in;
+    ow_memcpy(out, in, sizeof(*out));
     if (!prop || out->count < 2) return true;
     for (a=1;a<out->count;a++){ OwshObj key=out->items[a]; const OwshProp *kp=owsh_prop_get(&key,prop); int64_t kv=kp?kp->ival:0; int bidx=(int)a-1; while(bidx>=0){ const OwshProp *bp=owsh_prop_get(&out->items[bidx],prop); int64_t bv=bp?bp->ival:0; bool swapv=false; if(kp && bp && kp->type==OWSH_VT_INT && bp->type==OWSH_VT_INT) swapv = desc ? (bv < kv) : (bv > kv); else { const char *bs=bp?bp->sval:""; const char *ks=kp?kp->sval:""; int cmpv=0; while(*bs&&*ks){ char ca=*bs,cb=*ks; if(ca>='A'&&ca<='Z')ca=(char)(ca+32); if(cb>='A'&&cb<='Z')cb=(char)(cb+32); if(ca!=cb){cmpv=(ca<cb)?-1:1;break;} bs++; ks++; } if(cmpv==0) cmpv=(*bs==*ks)?0:(*bs<*ks?-1:1); swapv = desc ? (cmpv < 0) : (cmpv > 0); }
         if(!swapv) break;
@@ -1331,12 +1331,12 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
   if (owsh_eqi(cmd,"Tee-Object")) {
     /* pass-through; side-effect printing */
     owsh_render_table(in);
-    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++) out->items[out->count++]=in->items[i];
+    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++) { ow_memcpy(&out->items[out->count], &in->items[i], sizeof(OwshObj)); out->count++; }
     return true;
   }
   if (owsh_eqi(cmd,"Get-Unique")) {
     const char *prop=(nt>=2)?toks[1]:(const char*)0; const char *last="";
-    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++){ const OwshProp *p = prop?owsh_prop_get(&in->items[i],prop):((in->items[i].prop_count>0)?&in->items[i].props[0]:(const OwshProp*)0); const char *v=p?p->sval:""; if(i==0 || !owsh_eqi(v,last)){ out->items[out->count++]=in->items[i]; last=v; } }
+    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++){ const OwshProp *p = prop?owsh_prop_get(&in->items[i],prop):((in->items[i].prop_count>0)?&in->items[i].props[0]:(const OwshProp*)0); const char *v=p?p->sval:""; if(i==0 || !owsh_eqi(v,last)){ { ow_memcpy(&out->items[out->count], &in->items[i], sizeof(OwshObj)); out->count++; } last=v; } }
     return true;
   }
   if (owsh_eqi(cmd,"Group-Object")) {
@@ -1601,7 +1601,7 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
     char val[128]; val[0]='\0';
     if (nt >= 2) {
       if (!owsh_eval_expr((in && in->count>0)?&in->items[0]:(const OwshObj*)0, toks[1], val, sizeof(val))) ow_strncpy(val, toks[1], sizeof(val));
-    } else if (in && in->count > 0) { *out = *in; return true; }
+    } else if (in && in->count > 0) { ow_memcpy(out, in, sizeof(*out)); return true; }
     { OwshObj *o=owsh_pipe_add(out,"OW.Object"); if(o) owsh_prop_set_str(o,"Value", val); }
     if (is_last) { if(out->count>0) ow_kprintf("%s\r\n", out->items[0].props[0].sval); out->count=0; }
     return true;
