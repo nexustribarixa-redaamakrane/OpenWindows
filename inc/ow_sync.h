@@ -17,8 +17,14 @@
 struct _OW_THREAD_OBJECT;
 struct _OW_DISPATCHER_OBJECT;
 
+#ifndef OW_THREAD_TYPEDEF_DEFINED
+#define OW_THREAD_TYPEDEF_DEFINED
 typedef struct _OW_THREAD_OBJECT OW_THREAD_OBJECT;
+#endif
+#ifndef OW_DISPATCHER_TYPEDEF_DEFINED
+#define OW_DISPATCHER_TYPEDEF_DEFINED
 typedef struct _OW_DISPATCHER_OBJECT OW_DISPATCHER_OBJECT;
+#endif
 
 /* ---- Compile-time limits ------------------------------------------------ */
 #define OW_MAX_DISPATCHERS 64U

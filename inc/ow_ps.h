@@ -101,8 +101,13 @@ typedef struct _OW_THREAD_CONTEXT {
 #define OW_PROCESS_TYPEDEF_DEFINED
 typedef struct _OW_PROCESS_OBJECT OW_PROCESS_OBJECT;
 #endif
+#ifndef OW_THREAD_TYPEDEF_DEFINED
+#define OW_THREAD_TYPEDEF_DEFINED
 typedef struct _OW_THREAD_OBJECT  OW_THREAD_OBJECT;
+#endif
+#ifndef OW_DISPATCHER_TYPEDEF_DEFINED
 struct _OW_DISPATCHER_OBJECT;                /* defined in ow_sync.h */
+#endif
 
 /* ---- Thread Object (ETHREAD-like) --------------------------------------- */
 struct _OW_THREAD_OBJECT {
