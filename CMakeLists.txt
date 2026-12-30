@@ -665,7 +665,7 @@ add_dependencies(hosttest ow_terminal_font sucd_image)
 add_dependencies(hosttest owinit_image owinitv_image owrs_image owsh_image)
 target_include_directories(hosttest PRIVATE ${OW_INCLUDE_DIRS})
 target_link_libraries(hosttest PRIVATE suas_static suts_static sutr_static)
-target_compile_definitions(hosttest PRIVATE ${CIS_DEV_TRUST_DEFS})
+target_compile_definitions(hosttest PRIVATE ${CIS_DEV_TRUST_DEFS} OW_HOST_TEST)
 target_compile_options(hosttest PRIVATE
     -std=c99 -Wall -Wextra -Werror -fno-pie -g -DOW_HOST_HAL
 )
