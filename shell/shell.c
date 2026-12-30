@@ -1224,21 +1224,32 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
   if (owsh_eqi(cmd,"Out-Host") || owsh_eqi(cmd,"Out-String")) { owsh_render_table(in); return true; }
 
   if (owsh_eqi(cmd,"Select-Object")) {
-    const char *plist = (nt >= 2) ? toks[1] : (const char*)0;
-    if (plist && (owsh_eqi(plist,"-Property") || owsh_eqi(plist,"-Prop"))) plist = (nt>=3)?toks[2]:(const char*)0;
-    if (!plist) { *out = *in; return true; }
-    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++) {
-      OwshObj *src=&in->items[i]; OwshObj *dst=owsh_pipe_add(out, src->type_name);
-      char sel[128]; char *pname;
-      if (!dst) break;
-      ow_strncpy(sel, plist, sizeof(sel)); sel[sizeof(sel)-1]='\0';
-      pname = ow_strtok(sel, ",");
-      while (pname) {
-        const OwshProp *p = owsh_prop_get(src, pname);
-        if (p) { if (p->type==OWSH_VT_INT) owsh_prop_set_int(dst,p->name,p->ival); else if (p->type==OWSH_VT_BOOL) owsh_prop_set_bool(dst,p->name,p->ival!=0); else owsh_prop_set_str(dst,p->name,p->sval); }
-        pname = ow_strtok((void*)0, ",");
+    const char *plist = (const char*)0; uint32_t firstN=(uint32_t)-1, lastN=0, skipN=0; uint32_t ti; bool hasLast=false;
+    for (ti=1; ti<nt; ti++) {
+      if (owsh_eqi(toks[ti],"-First") && ti+1<nt) { firstN=(uint32_t)ow_atoi(toks[++ti]); continue; }
+      if (owsh_eqi(toks[ti],"-Last") && ti+1<nt) { lastN=(uint32_t)ow_atoi(toks[++ti]); hasLast=true; continue; }
+      if (owsh_eqi(toks[ti],"-Skip") && ti+1<nt) { skipN=(uint32_t)ow_atoi(toks[++ti]); continue; }
+      if (owsh_eqi(toks[ti],"-Property") || owsh_eqi(toks[ti],"-Prop")) { if (ti+1<nt) plist=toks[++ti]; continue; }
+      if (!plist) plist=toks[ti];
+    }
+    {
+      uint32_t start=skipN; uint32_t end=in->count;
+      if (hasLast) { start = (in->count>lastN)?(in->count-lastN):0; end=in->count; }
+      else if (firstN!=(uint32_t)-1) { end = (start+firstN < in->count)?(start+firstN):in->count; }
+      for (i=start; i<end && out->count<OWSH_OBJ_MAX; i++) {
+        OwshObj *src=&in->items[i]; OwshObj *dst=owsh_pipe_add(out, src->type_name);
+        char sel[128]; char *pname;
+        if (!dst) break;
+        if (!plist) { owsh_obj_copy(dst,src); continue; }
+        ow_strncpy(sel, plist, sizeof(sel)); sel[sizeof(sel)-1]='\0';
+        pname = ow_strtok(sel, ",");
+        while (pname) {
+          const OwshProp *p = owsh_prop_get(src, pname);
+          if (p) { if (p->type==OWSH_VT_INT) owsh_prop_set_int(dst,p->name,p->ival); else if (p->type==OWSH_VT_BOOL) owsh_prop_set_bool(dst,p->name,p->ival!=0); else owsh_prop_set_str(dst,p->name,p->sval); }
+          pname = ow_strtok((void*)0, ",");
+        }
+        if (dst->prop_count==0) owsh_obj_copy(dst, src);
       }
-      if (dst->prop_count==0) owsh_obj_copy(dst, src);
     }
     return true;
   }
@@ -1335,7 +1346,20 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
   /* --- OWsh cmdlet surface (OS-native, no .NET) --- */
   if (owsh_eqi(cmd,"Get-Help")) {
     const char *topic = (nt>=2)?toks[1]:(const char*)0;
-    if (topic) { OwshObj *o=owsh_pipe_add(out,"OW.HelpInfo"); if(o){owsh_prop_set_str(o,"Name",topic); owsh_prop_set_str(o,"Category","Cmdlet"); owsh_prop_set_str(o,"Synopsis","OWsh command. Use Get-Command for full list.");} if(is_last) owsh_render_list(out); return true; }
+    if (topic) {
+      const char *syn = "OWsh command.";
+      if (owsh_eqi(topic,"Get-ChildItem")) syn="Lists directory entries (OWFS/VFS) as objects.";
+      else if (owsh_eqi(topic,"Get-Content")) syn="Reads file/content from VFS.";
+      else if (owsh_eqi(topic,"Set-Content")) syn="Writes content to a file in VFS/OWFS.";
+      else if (owsh_eqi(topic,"Get-Status")) syn="Shows kernel/system status as an object.";
+      else if (owsh_eqi(topic,"Get-Process")) syn="Shows running process/shell objects (debug model).";
+      else if (owsh_eqi(topic,"Get-Service")) syn="Shows kernel-managed service state.";
+      else if (owsh_eqi(topic,"Select-Object")) syn="Selects properties or -First/-Last/-Skip objects.";
+      else if (owsh_eqi(topic,"Where-Object")) syn="Filters objects by property comparison or scriptblock.";
+      else if (owsh_eqi(topic,"ForEach-Object")) syn="Projects/transforms objects by property or scriptblock.";
+      else if (owsh_eqi(topic,"New-OWObject")) syn="Creates an OWsh custom object (-TypeName -Property k=v,...).";
+      { OwshObj *o=owsh_pipe_add(out,"OW.HelpInfo"); if(o){owsh_prop_set_str(o,"Name",topic); owsh_prop_set_str(o,"Category","Cmdlet"); owsh_prop_set_str(o,"Synopsis",syn); owsh_prop_set_str(o,"Shell","OWsh (no .NET)");} if(is_last) owsh_render_list(out); return true; }
+    }
     owsh_emit_get_command(out); if(is_last) owsh_render_table(out); return true;
   }
   if (owsh_eqi(cmd,"Get-Alias")) { static const char *a[][2]={{"gci","Get-ChildItem"},{"ls","Get-ChildItem"},{"dir","Get-ChildItem"},{"sl","Set-Location"},{"cd","Set-Location"},{"gl","Get-Location"},{"pwd","Get-Location"},{"gc","Get-Content"},{"cat","Get-Content"},{"sc","Set-Content"},{"cls","Clear-Host"},{"ft","Format-Table"},{"fl","Format-List"},{"?","Where-Object"},{"%","ForEach-Object"},{"gps","Get-Process"},{"ps","Get-Process"},{"gal","Get-Alias"},{"gcm","Get-Command"},{"gv","Get-Variable"},{"sv","Set-Variable"},{"gm","Get-Member"},{"iex","Invoke-Expression"},{"oh","Out-Host"}}; uint32_t k; for(k=0;k<sizeof(a)/sizeof(a[0]);k++){OwshObj *o=owsh_pipe_add(out,"OW.AliasInfo"); if(o){owsh_prop_set_str(o,"Name",a[k][0]); owsh_prop_set_str(o,"Definition",a[k][1]);}} if(is_last) owsh_render_table(out); return true; }
