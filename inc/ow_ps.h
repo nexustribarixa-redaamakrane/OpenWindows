@@ -141,6 +141,7 @@ struct _OW_PROCESS_OBJECT {
     OW_FRAME_RUN        FrameRun;
     uint32_t            ThreadCount;
     uint32_t            PrimaryThreadId;
+    char                Name[64];
 
     /* ---- Per-process user-space state (no global counterpart) -------------
      * These used to be kernel globals in the syscall dispatcher, which meant
@@ -311,6 +312,9 @@ OW_THREAD_OBJECT* OwPsGetThreadByIndex(uint32_t Index);
 OW_PROCESS_OBJECT* OwPsGetProcessById(uint32_t ProcessId);
 uint32_t           OwPsGetProcessCount(void);
 OW_PROCESS_OBJECT* OwPsGetProcessByIndex(uint32_t Index);
+OW_PROCESS_OBJECT* OwPsFindProcessByName(const char* Name);
+OW_STATUS          OwPsSignalProcess(uint32_t ProcessId, uint32_t Signal);
+OW_STATUS          OwPsTerminateProcessById(uint32_t ProcessId, uint64_t ExitStatus);
 uint32_t      OwPsGetTickCount(void);
 
 /* ---- Assembly primitives (ps/switch.S) ---------------------------------- */

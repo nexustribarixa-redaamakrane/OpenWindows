@@ -346,6 +346,7 @@ OW_PROCESS_OBJECT* OwPsCreateProcess(const char* Name, uint32_t ParentPid) {
     P->VadRoot        = (void*)0;
     P->ThreadCount    = 0;
     P->PrimaryThreadId= 0;
+    { const char *nm = Name ? Name : "process"; uint32_t ni=0; while (nm[ni] && ni+1<sizeof(P->Name)) { P->Name[ni]=nm[ni]; ni++; } P->Name[ni]='\0'; }
 
     /* Per-process user-space state.  Seeded here, inside the user window, so
      * a heap request from this process can only ever hand out an address in
@@ -1391,18 +1392,44 @@ OW_PROCESS_OBJECT* OwPsGetProcessById(uint32_t ProcessId) {
 uint32_t OwPsGetProcessCount(void) {
     uint32_t i, n = 0;
     for (i = 0; i < OW_PS_MAX_PROCESSES; i++) {
-        if (s_Procs[i].State == OW_PS_PROC_RUNNING || s_Procs[i].State == OW_PS_PROC_CREATED || s_Procs[i].ProcessId != 0) n++;
+        if (s_Procs[i].State == OW_PS_PROC_RUNNING || s_Procs[i].State == OW_PS_PROC_CREATED || s_Procs[i].Name[0] != '\0' || s_Procs[i].ProcessId != 0) n++;
     }
     return n;
 }
 OW_PROCESS_OBJECT* OwPsGetProcessByIndex(uint32_t Index) {
     uint32_t i, n = 0;
     for (i = 0; i < OW_PS_MAX_PROCESSES; i++) {
-        if (s_Procs[i].State == OW_PS_PROC_RUNNING || s_Procs[i].State == OW_PS_PROC_CREATED || s_Procs[i].ProcessId != 0) {
+        if (s_Procs[i].State == OW_PS_PROC_RUNNING || s_Procs[i].State == OW_PS_PROC_CREATED || s_Procs[i].Name[0] != '\0' || s_Procs[i].ProcessId != 0) {
             if (n == Index) return &s_Procs[i];
             n++;
         }
     }
     return (OW_PROCESS_OBJECT*)0;
+}
+OW_PROCESS_OBJECT* OwPsFindProcessByName(const char* Name) {
+    uint32_t i;
+    if (!Name) return (OW_PROCESS_OBJECT*)0;
+    for (i = 0; i < OW_PS_MAX_PROCESSES; i++) {
+        const char *a = s_Procs[i].Name; const char *b = Name;
+        while (*a && *b && *a == *b) { a++; b++; }
+        if (*a == '\0' && *b == '\0' && s_Procs[i].Name[0] != '\0') return &s_Procs[i];
+    }
+    return (OW_PROCESS_OBJECT*)0;
+}
+OW_STATUS OwPsTerminateProcessById(uint32_t ProcessId, uint64_t ExitStatus) {
+    OW_PROCESS_OBJECT *p = OwPsGetProcessById(ProcessId);
+    if (!p) return (OW_STATUS)OW_ERR_NOT_FOUND;
+    if (p->State == OW_PS_PROC_TERMINATED) return OW_SUCCESS;
+    p->ExitStatus = ExitStatus;
+    p->State = OW_PS_PROC_TERMINATED;
+    return OW_SUCCESS;
+}
+OW_STATUS OwPsSignalProcess(uint32_t ProcessId, uint32_t Signal) {
+    OW_PROCESS_OBJECT *p = OwPsGetProcessById(ProcessId);
+    if (!p) return (OW_STATUS)OW_ERR_NOT_FOUND;
+    /* Minimal signal model: 0=probe, 15=terminate, 9=kill */
+    if (Signal == 0) return OW_SUCCESS;
+    if (Signal == 9 || Signal == 15) return OwPsTerminateProcessById(ProcessId, (uint64_t)Signal);
+    return (OW_STATUS)0xC0000002; /* not supported */
 }
 uint32_t OwPsGetTickCount(void) { return s_TickCount; }

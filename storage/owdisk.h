@@ -89,6 +89,13 @@ typedef struct {
     uint32_t Inode;
     uint8_t  EntryType; /* OWFS entry type */
     bool     IsDir;
+    uint32_t SizeBytes;
+    uint32_t CreatedTimestamp;
+    uint32_t ModifiedTimestamp;
+    uint16_t Permissions;
+    uint16_t OwnerUid;
+    uint16_t OwnerGid;
+    uint8_t  SecurityFlags;
 } OWFS_ENUM_ENTRY;
 
 /* Enumerate a catalog into caller buffer (no printing). OutCount receives

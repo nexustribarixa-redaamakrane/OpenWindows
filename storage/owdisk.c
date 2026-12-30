@@ -317,12 +317,29 @@ OW_STATUS OwFsOwfsEnumIn(uint32_t catalog_inode, OWFS_ENUM_ENTRY* out_entries,
     for (i = 0; i < count && written < max_entries; i++) {
         uint32_t nlen = entries[i].name_length;
         uint32_t k;
+        owfs_inode_t inode;
         if (nlen >= sizeof(out_entries[written].Name)) nlen = (uint32_t)sizeof(out_entries[written].Name) - 1u;
         for (k = 0; k < nlen; k++) out_entries[written].Name[k] = (char)entries[i].name[k];
         out_entries[written].Name[nlen] = '\0';
         out_entries[written].Inode = entries[i].inode_number;
         out_entries[written].EntryType = entries[i].entry_type;
         out_entries[written].IsDir = (entries[i].entry_type == OWFS_ENTRY_CATALOG);
+        out_entries[written].SizeBytes = 0;
+        out_entries[written].CreatedTimestamp = 0;
+        out_entries[written].ModifiedTimestamp = 0;
+        out_entries[written].Permissions = 0;
+        out_entries[written].OwnerUid = 0;
+        out_entries[written].OwnerGid = 0;
+        out_entries[written].SecurityFlags = 0;
+        if (owfs_inode_read(dev, &g_owfs_sb, entries[i].inode_number, &inode) == OWFS_OK) {
+            out_entries[written].SizeBytes = inode.size_bytes;
+            out_entries[written].CreatedTimestamp = inode.created_timestamp;
+            out_entries[written].ModifiedTimestamp = inode.modified_timestamp;
+            out_entries[written].Permissions = inode.permissions;
+            out_entries[written].OwnerUid = inode.owner_uid;
+            out_entries[written].OwnerGid = inode.owner_gid;
+            out_entries[written].SecurityFlags = inode.security_flags;
+        }
         written++;
     }
     if (out_count) *out_count = written;
