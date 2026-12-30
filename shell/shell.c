@@ -1321,8 +1321,33 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
   }
 
   if (owsh_eqi(cmd,"Measure-Object")) {
-    OwshObj *o = owsh_pipe_add(out,"MeasureInfo");
-    if (o) { owsh_prop_set_int(o,"Count", (int64_t)in->count); owsh_prop_set_str(o,"Property","(objects)"); }
+    const char *prop=(nt>=2)?toks[1]:(const char*)0; int64_t sum=0; int64_t minv=0,maxv=0; uint32_t n=0; bool has=false;
+    if (prop && owsh_eqi(prop,"-Property")) prop=(nt>=3)?toks[2]:(const char*)0;
+    for (i=0;i<in->count;i++){ const OwshProp *p = prop?owsh_prop_get(&in->items[i],prop):(const OwshProp*)0; if(p && p->type==OWSH_VT_INT){ if(!has){minv=maxv=p->ival; has=true;} if(p->ival<minv)minv=p->ival; if(p->ival>maxv)maxv=p->ival; sum+=p->ival; n++; } }
+    { OwshObj *o=owsh_pipe_add(out,"OW.MeasureInfo"); if(o){ owsh_prop_set_int(o,"Count",(int64_t)in->count); if(prop) owsh_prop_set_str(o,"Property",prop); if(has){ owsh_prop_set_int(o,"Sum",sum); owsh_prop_set_int(o,"Average", n?(sum/(int64_t)n):0); owsh_prop_set_int(o,"Minimum",minv); owsh_prop_set_int(o,"Maximum",maxv);} } }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Tee-Object")) {
+    /* pass-through; side-effect printing */
+    owsh_render_table(in);
+    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++) out->items[out->count++]=in->items[i];
+    return true;
+  }
+  if (owsh_eqi(cmd,"Get-Unique")) {
+    const char *prop=(nt>=2)?toks[1]:(const char*)0; const char *last="";
+    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++){ const OwshProp *p = prop?owsh_prop_get(&in->items[i],prop):((in->items[i].prop_count>0)?&in->items[i].props[0]:(const OwshProp*)0); const char *v=p?p->sval:""; if(i==0 || !owsh_eqi(v,last)){ out->items[out->count++]=in->items[i]; last=v; } }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Group-Object")) {
+    const char *prop=(nt>=2)?toks[1]:((nt>=1)?"Name":"Name");
+    if (prop && owsh_eqi(prop,"-Property")) prop=(nt>=3)?toks[2]:"Name";
+    for (i=0;i<in->count && out->count<OWSH_OBJ_MAX;i++){ const OwshProp *p=owsh_prop_get(&in->items[i],prop); const char *v=p?p->sval:""; uint32_t j; bool found=false; for(j=0;j<out->count;j++){ const OwshProp *gp=owsh_prop_get(&out->items[j],"Name"); if(gp && owsh_eqi(gp->sval,v)){ /* increment count */ const OwshProp *cp=owsh_prop_get(&out->items[j],"Count"); if(cp){ /* rebuild count prop */ uint32_t k; for(k=0;k<out->items[j].prop_count;k++){ if(ow_strcmp(out->items[j].props[k].name,"Count")==0){ out->items[j].props[k].ival++; { int64_t num=out->items[j].props[k].ival; uint64_t uv=(uint64_t)num; char tmp[32]; int ii=0,jj=0; if(uv==0)tmp[ii++]='0'; while(uv>0&&ii<30){tmp[ii++]=(char)('0'+(uv%10u));uv/=10u;} while(ii>0&&jj<31)out->items[j].props[k].sval[jj++]=tmp[--ii]; out->items[j].props[k].sval[jj]='\0'; } break; } } } found=true; break; } }
+      if(!found){ OwshObj *o=owsh_pipe_add(out,"OW.GroupInfo"); if(o){ owsh_prop_set_str(o,"Name",v); owsh_prop_set_int(o,"Count",1); } }
+    }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Compare-Object")) {
+    ow_kprintf("[OWSH] Compare-Object: provide two object streams via pipeline in a future pass; basic name compare unavailable.\r\n");
     return true;
   }
 
@@ -1385,7 +1410,74 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
 
   if (owsh_eqi(cmd,"Get-Item")) { const char *p=(nt>=2)?toks[1]:g_CwdPath; char outp[256]; uint32_t ino; if(shell_resolve_path(g_CwdInode,g_CwdPath,p,&ino,outp,sizeof(outp))){ OwshObj *o=owsh_pipe_add(out,"OW.Item"); if(o){owsh_prop_set_str(o,"Path",outp); owsh_prop_set_int(o,"Inode",(int64_t)ino);} if(is_last) owsh_render_table(out);} else { ow_kprintf("[OWSH] Get-Item: not found: %s\r\n", p); } return true; }
   if (owsh_eqi(cmd,"New-Item")) { const char *name=(nt>=2)?toks[1]:(const char*)0; uint32_t ino=0; if(!name){ ow_kprintf("[OWSH] New-Item: missing -Path/-Name\r\n"); return true; } if(nt>=3 && owsh_eqi(toks[2],"-ItemType") && nt>=4 && owsh_eqi(toks[3],"Directory")) { OW_STATUS st=OwFsOwfsMkdir(name,&ino); ow_kprintf(st==OW_SUCCESS?"[OWSH] New-Item: directory created: %s\r\n":"[OWSH] New-Item: failed (0x%X)\r\n", st==OW_SUCCESS?name:"", (unsigned int)st); } else { OW_STATUS st=OwFsOwfsCreate(name,&ino); ow_kprintf(st==OW_SUCCESS?"[OWSH] New-Item: created: %s\r\n":"[OWSH] New-Item: failed (0x%X)\r\n", st==OW_SUCCESS?name:"", (unsigned int)st); } return true; }
-  if (owsh_eqi(cmd,"Remove-Item")||owsh_eqi(cmd,"Copy-Item")||owsh_eqi(cmd,"Move-Item")||owsh_eqi(cmd,"Rename-Item")||owsh_eqi(cmd,"Clear-Content")||owsh_eqi(cmd,"Out-File")||owsh_eqi(cmd,"Add-Content")) { ow_kprintf("[OWSH] %s: not implemented for this storage backend yet.\r\n", cmd); owsh_set_error("Cmdlet not implemented for current backend"); return true; }
+  if (owsh_eqi(cmd,"Remove-Item")) {
+    const char *name=(nt>=2)?toks[1]:(const char*)0; OW_STATUS st;
+    if(!name){ ow_kprintf("[OWSH] Remove-Item: missing -Path\r\n"); return true; }
+    st = OwVfsDeleteFile(name);
+    if (st != OW_SUCCESS) st = OwFsOwfsDelete(name);
+    if (st == OW_SUCCESS) { OwshObj *o=owsh_pipe_add(out,"OW.Item"); if(o){owsh_prop_set_str(o,"Path",name); owsh_prop_set_str(o,"Status","Removed");} if(is_last) owsh_render_table(out); }
+    else { ow_kprintf("[OWSH] Remove-Item: failed (0x%X) %s\r\n",(unsigned int)st,name); owsh_set_error("Remove-Item failed"); }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Clear-Content")) {
+    const char *name=(nt>=2)?toks[1]:(const char*)0; OW_STATUS st;
+    if(!name){ ow_kprintf("[OWSH] Clear-Content: missing -Path\r\n"); return true; }
+    st = OwVfsWriteFile(name, (const uint8_t*)"", 0);
+    if (st != OW_SUCCESS) st = OwFsOwfsWrite(name, (const uint8_t*)"", 0);
+    if (st == OW_SUCCESS) ow_kprintf("[OWSH] Clear-Content: cleared %s\r\n", name);
+    else { ow_kprintf("[OWSH] Clear-Content: failed (0x%X) %s\r\n",(unsigned int)st,name); owsh_set_error("Clear-Content failed"); }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Set-Content")) {
+    const char *name=(nt>=2)?toks[1]:(const char*)0; const char *text=(nt>=3)?toks[2]:""; OW_STATUS st;
+    if(!name){ ow_kprintf("[OWSH] Set-Content: missing -Path\r\n"); return true; }
+    st = OwVfsWriteFile(name, (const uint8_t*)text, (uint32_t)ow_strlen(text));
+    if (st != OW_SUCCESS) { uint32_t ino=0; (void)OwFsOwfsCreate(name,&ino); st = OwFsOwfsWrite(name, (const uint8_t*)text, (uint32_t)ow_strlen(text)); }
+    if (st == OW_SUCCESS) ow_kprintf("[OWSH] Set-Content: wrote %s\r\n", name);
+    else { ow_kprintf("[OWSH] Set-Content: failed (0x%X) %s\r\n",(unsigned int)st,name); owsh_set_error("Set-Content failed"); }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Out-File")) {
+    const char *name=(nt>=2)?toks[1]:(const char*)0; const char *text=(nt>=3)?toks[2]:""; OW_STATUS st;
+    if(!name){ ow_kprintf("[OWSH] Out-File: missing -FilePath\r\n"); return true; }
+    st = OwVfsWriteFile(name, (const uint8_t*)text, (uint32_t)ow_strlen(text));
+    if (st != OW_SUCCESS) { OwFsOwfsCreate(name, (uint32_t*)0); st = OwFsOwfsWrite(name, (const uint8_t*)text, (uint32_t)ow_strlen(text)); }
+    if (st == OW_SUCCESS) ow_kprintf("[OWSH] Out-File: wrote %s\r\n", name);
+    else { ow_kprintf("[OWSH] Out-File: failed (0x%X) %s\r\n",(unsigned int)st,name); owsh_set_error("Out-File failed"); }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Add-Content")) {
+    const char *name=(nt>=2)?toks[1]:(const char*)0; const char *text=(nt>=3)?toks[2]:""; uint8_t buf[512]; uint32_t got=0; OW_STATUS st;
+    if(!name){ ow_kprintf("[OWSH] Add-Content: missing -Path\r\n"); return true; }
+    got = OwVfsReadFile(name, buf, sizeof(buf)-1);
+    if (got == 0) { got = 0; (void)OwFsOwfsRead(name, buf, sizeof(buf)-1, &got); }
+    { uint32_t tlen=(uint32_t)ow_strlen(text); if (got + tlen > sizeof(buf)-1) tlen = (uint32_t)(sizeof(buf)-1-got); ow_memcpy(buf+got, text, tlen); got += tlen; }
+    st = OwVfsWriteFile(name, buf, got);
+    if (st != OW_SUCCESS) st = OwFsOwfsWrite(name, buf, got);
+    if (st == OW_SUCCESS) ow_kprintf("[OWSH] Add-Content: appended to %s\r\n", name);
+    else { ow_kprintf("[OWSH] Add-Content: failed (0x%X) %s\r\n",(unsigned int)st,name); owsh_set_error("Add-Content failed"); }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Copy-Item")) {
+    const char *src=(nt>=2)?toks[1]:(const char*)0; const char *dst=(nt>=3)?toks[2]:(const char*)0; uint8_t buf[512]; uint32_t got=0; OW_STATUS st;
+    if(!src||!dst){ ow_kprintf("[OWSH] Copy-Item: usage Copy-Item <src> <dst>\r\n"); return true; }
+    got = OwVfsReadFile(src, buf, sizeof(buf)); if (got==0) { (void)OwFsOwfsRead(src, buf, sizeof(buf), &got); }
+    st = OwVfsCreateFile(dst, 0); (void)st; st = OwVfsWriteFile(dst, buf, got);
+    if (st != OW_SUCCESS) { uint32_t ino=0; (void)OwFsOwfsCreate(dst,&ino); st = OwFsOwfsWrite(dst, buf, got); }
+    if (st == OW_SUCCESS) ow_kprintf("[OWSH] Copy-Item: %s -> %s (%u bytes)\r\n", src, dst, (unsigned)got);
+    else { ow_kprintf("[OWSH] Copy-Item: failed (0x%X)\r\n",(unsigned int)st); owsh_set_error("Copy-Item failed"); }
+    return true;
+  }
+  if (owsh_eqi(cmd,"Move-Item") || owsh_eqi(cmd,"Rename-Item")) {
+    const char *src=(nt>=2)?toks[1]:(const char*)0; const char *dst=(nt>=3)?toks[2]:(const char*)0; uint8_t buf[512]; uint32_t got=0; OW_STATUS st;
+    if(!src||!dst){ ow_kprintf("[OWSH] %s: usage %s <src> <dst>\r\n", cmd, cmd); return true; }
+    got = OwVfsReadFile(src, buf, sizeof(buf)); if (got==0) { (void)OwFsOwfsRead(src, buf, sizeof(buf), &got); }
+    st = OwVfsCreateFile(dst, 0); (void)st; st = OwVfsWriteFile(dst, buf, got);
+    if (st != OW_SUCCESS) { uint32_t ino=0; (void)OwFsOwfsCreate(dst,&ino); st = OwFsOwfsWrite(dst, buf, got); }
+    if (st == OW_SUCCESS) { OW_STATUS del = OwVfsDeleteFile(src); if (del!=OW_SUCCESS) del = OwFsOwfsDelete(src); if (del==OW_SUCCESS) ow_kprintf("[OWSH] %s: %s -> %s\r\n", cmd, src, dst); else ow_kprintf("[OWSH] %s: copied but source delete failed (0x%X)\r\n", cmd, (unsigned)del); }
+    else { ow_kprintf("[OWSH] %s: failed (0x%X)\r\n", cmd, (unsigned int)st); owsh_set_error("Move/Rename failed"); }
+    return true;
+  }
 
   if (owsh_eqi(cmd,"Select-String")) { const char *pat=(nt>=2)?toks[1]:""; const char *txt=(nt>=3)?toks[2]:""; bool found=false; if(pat[0]&&txt[0]) { /* simple contains */ size_t lp=ow_strlen(pat), lt=ow_strlen(txt), i2; for(i2=0;i2+lp<=lt;i2++){ size_t k; bool ok=true; for(k=0;k<lp;k++){ char a=txt[i2+k],b=pat[k]; if(a>='A'&&a<='Z')a=(char)(a+32); if(b>='A'&&b<='Z')b=(char)(b+32); if(a!=b){ok=false;break;} } if(ok){found=true;break;} } } { OwshObj *o=owsh_pipe_add(out,"OW.MatchInfo"); if(o){owsh_prop_set_bool(o,"Matches",found); owsh_prop_set_str(o,"Pattern",pat); owsh_prop_set_str(o,"Input",txt);} if(is_last) owsh_render_table(out);} return true; }
   if (owsh_eqi(cmd,"ConvertTo-Json")) { if(in&&in->count>0){ uint32_t i2,j2; ow_kprintf("[\r\n"); for(i2=0;i2<in->count;i2++){ ow_kprintf("  {"); for(j2=0;j2<in->items[i2].prop_count;j2++){ ow_kprintf("%s\"%s\": \"%s\"", j2?", ":"", in->items[i2].props[j2].name, in->items[i2].props[j2].sval);} ow_kprintf("}%s\r\n", (i2+1<in->count)?",":""); } ow_kprintf("]\r\n"); } else { ow_kprintf("{}\r\n"); } return true; }
@@ -1393,7 +1485,7 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
   if (owsh_eqi(cmd,"Format-Hex")) { const char *t=(nt>=2)?toks[1]:""; size_t i2; for(i2=0;t[i2];i2++){ ow_kprintf("%02X ", (unsigned char)t[i2]); } ow_kprintf("\r\n"); return true; }
   if (owsh_eqi(cmd,"Format-Custom")) { if(in) owsh_render_list(in); return true; }
   if (owsh_eqi(cmd,"Out-Default")) { if(in) owsh_render_table(in); return true; }
-  if (owsh_eqi(cmd,"Group-Object")||owsh_eqi(cmd,"Compare-Object")||owsh_eqi(cmd,"Tee-Object")||owsh_eqi(cmd,"Get-Unique")) { ow_kprintf("[OWSH] %s: not implemented in this minimal runtime build.\r\n", cmd); return true; }
+
   if (owsh_eqi(cmd,"Join-String")) { if(in&&in->count>0){ uint32_t i2; for(i2=0;i2<in->count;i2++){ const OwshProp *p=owsh_prop_get(&in->items[i2], nt>=2?toks[1]:"Value"); ow_kprintf("%s%s", i2?" ":"", p?p->sval:""); } ow_kprintf("\r\n"); } return true; }
   if (owsh_eqi(cmd,"Split-String")) { const char *t=(nt>=2)?toks[1]:""; char buf2[256]; char *part; ow_strncpy(buf2,t,sizeof(buf2)); buf2[sizeof(buf2)-1]='\0'; part=ow_strtok(buf2," "); while(part){ OwshObj *o=owsh_pipe_add(out,"OW.String"); if(o) owsh_prop_set_str(o,"Value",part); part=ow_strtok((void*)0," "); } if(is_last) owsh_render_table(out); return true; }
   if (owsh_eqi(cmd,"Start-Sleep")) { ow_kprintf("[OWSH] Start-Sleep: cooperative no-op in Ring 0 debug shell.\r\n"); return true; }
