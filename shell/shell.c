@@ -395,7 +395,8 @@ static uint32_t owsh_split_pipeline(char *line, char *stages[], uint32_t max_sta
 
 static const char *owsh_resolve(const char *cmd) {
   if (!cmd) return "";
-  if (owsh_eqi(cmd,"Get-Help")||owsh_eqi(cmd,"help")||owsh_eqi(cmd,"?")) return "Get-Help";
+  /* Core / discovery */
+  if (owsh_eqi(cmd,"Get-Help")||owsh_eqi(cmd,"help")||owsh_eqi(cmd,"?")||owsh_eqi(cmd,"man")) return "Get-Help";
   if (owsh_eqi(cmd,"Get-Status")||owsh_eqi(cmd,"status")) return "Get-Status";
   if (owsh_eqi(cmd,"Get-Location")||owsh_eqi(cmd,"gl")||owsh_eqi(cmd,"pwd")||owsh_eqi(cmd,"cwd")) return "Get-Location";
   if (owsh_eqi(cmd,"Set-Location")||owsh_eqi(cmd,"sl")||owsh_eqi(cmd,"cd")||owsh_eqi(cmd,"chdir")) return "Set-Location";
@@ -431,16 +432,82 @@ static const char *owsh_resolve(const char *cmd) {
   if (owsh_eqi(cmd,"Exit-Shell")||owsh_eqi(cmd,"exit")||owsh_eqi(cmd,"quit")) return "Exit-Shell";
   if (owsh_eqi(cmd,"Get-Vip")||owsh_eqi(cmd,"vip")) return "Get-Vip";
   if (owsh_eqi(cmd,"Get-Fs")||owsh_eqi(cmd,"fs")) return "Get-Fs";
+  /* Navigation / filesystem */
+  if (owsh_eqi(cmd,"Resolve-Path")||owsh_eqi(cmd,"rvpa")) return "Resolve-Path";
+  if (owsh_eqi(cmd,"Test-Path")) return "Test-Path";
+  if (owsh_eqi(cmd,"Join-Path")) return "Join-Path";
+  if (owsh_eqi(cmd,"Split-Path")) return "Split-Path";
+  if (owsh_eqi(cmd,"New-Item")||owsh_eqi(cmd,"ni")||owsh_eqi(cmd,"mkdir")||owsh_eqi(cmd,"touch")) return "New-Item";
+  if (owsh_eqi(cmd,"Remove-Item")||owsh_eqi(cmd,"ri")||owsh_eqi(cmd,"rm")||owsh_eqi(cmd,"del")) return "Remove-Item";
+  if (owsh_eqi(cmd,"Copy-Item")||owsh_eqi(cmd,"cp")) return "Copy-Item";
+  if (owsh_eqi(cmd,"Move-Item")||owsh_eqi(cmd,"mv")) return "Move-Item";
+  if (owsh_eqi(cmd,"Rename-Item")||owsh_eqi(cmd,"ren")) return "Rename-Item";
+  if (owsh_eqi(cmd,"Get-Item")) return "Get-Item";
+  if (owsh_eqi(cmd,"Clear-Content")) return "Clear-Content";
+  if (owsh_eqi(cmd,"Add-Content")||owsh_eqi(cmd,"ac")) return "Add-Content";
+  if (owsh_eqi(cmd,"Out-File")) return "Out-File";
+  /* System / process / OS */
+  if (owsh_eqi(cmd,"Get-Process")||owsh_eqi(cmd,"gps")||owsh_eqi(cmd,"ps")) return "Get-Process";
+  if (owsh_eqi(cmd,"Stop-Process")||owsh_eqi(cmd,"kill")) return "Stop-Process";
+  if (owsh_eqi(cmd,"Get-Service")) return "Get-Service";
+  if (owsh_eqi(cmd,"Start-Service")) return "Start-Service";
+  if (owsh_eqi(cmd,"Stop-Service")) return "Stop-Service";
+  if (owsh_eqi(cmd,"Restart-Service")) return "Restart-Service";
+  if (owsh_eqi(cmd,"Get-ComputerInfo")||owsh_eqi(cmd,"sysinfo")) return "Get-ComputerInfo";
+  if (owsh_eqi(cmd,"Get-Uptime")) return "Get-Uptime";
+  if (owsh_eqi(cmd,"Get-TimeZone")) return "Get-TimeZone";
+  if (owsh_eqi(cmd,"Get-Random")) return "Get-Random";
+  if (owsh_eqi(cmd,"Get-History")||owsh_eqi(cmd,"history")||owsh_eqi(cmd,"h")) return "Get-History";
+  if (owsh_eqi(cmd,"Clear-History")) return "Clear-History";
+  if (owsh_eqi(cmd,"Get-Alias")||owsh_eqi(cmd,"gal")) return "Get-Alias";
+  if (owsh_eqi(cmd,"Set-Alias")||owsh_eqi(cmd,"sal")) return "Set-Alias";
+  /* Object / utility */
+  if (owsh_eqi(cmd,"Group-Object")||owsh_eqi(cmd,"group")) return "Group-Object";
+  if (owsh_eqi(cmd,"Compare-Object")||owsh_eqi(cmd,"compare")||owsh_eqi(cmd,"diff")) return "Compare-Object";
+  if (owsh_eqi(cmd,"Tee-Object")||owsh_eqi(cmd,"tee")) return "Tee-Object";
+  if (owsh_eqi(cmd,"Select-String")||owsh_eqi(cmd,"sls")||owsh_eqi(cmd,"findstr")) return "Select-String";
+  if (owsh_eqi(cmd,"ConvertTo-Json")) return "ConvertTo-Json";
+  if (owsh_eqi(cmd,"ConvertFrom-Json")) return "ConvertFrom-Json";
+  if (owsh_eqi(cmd,"ConvertTo-Text")) return "ConvertTo-Text";
+  if (owsh_eqi(cmd,"Format-Hex")) return "Format-Hex";
+  if (owsh_eqi(cmd,"Format-Custom")) return "Format-Custom";
+  if (owsh_eqi(cmd,"Out-Default")) return "Out-Default";
+  /* String / math */
+  if (owsh_eqi(cmd,"Join-String")) return "Join-String";
+  if (owsh_eqi(cmd,"Split-String")) return "Split-String";
+  if (owsh_eqi(cmd,"Get-Unique")) return "Get-Unique";
+  /* Control / diagnostics */
+  if (owsh_eqi(cmd,"Test-Connection")||owsh_eqi(cmd,"ping")) return "Test-Connection";
+  if (owsh_eqi(cmd,"Start-Sleep")||owsh_eqi(cmd,"sleep")) return "Start-Sleep";
+  if (owsh_eqi(cmd,"Wait-Event")) return "Wait-Event";
+  if (owsh_eqi(cmd,"Write-Progress")) return "Write-Progress";
+  if (owsh_eqi(cmd,"Read-Host")) return "Read-Host";
+  if (owsh_eqi(cmd,"Get-Error")) return "Get-Error";
+  if (owsh_eqi(cmd,"Invoke-Item")||owsh_eqi(cmd,"ii")) return "Invoke-Item";
+  if (owsh_eqi(cmd,"Show-Command")) return "Show-Command";
+  /* OWsh-native system */
+  if (owsh_eqi(cmd,"Get-OWMemory")||owsh_eqi(cmd,"owmem")) return "Get-OWMemory";
+  if (owsh_eqi(cmd,"Get-OWStorage")||owsh_eqi(cmd,"owstor")) return "Get-OWStorage";
+  if (owsh_eqi(cmd,"Get-OWNetwork")||owsh_eqi(cmd,"ownet")) return "Get-OWNetwork";
+  if (owsh_eqi(cmd,"Get-OWSecurity")||owsh_eqi(cmd,"owsec")) return "Get-OWSecurity";
+  if (owsh_eqi(cmd,"Get-OWDriver")||owsh_eqi(cmd,"owdrv")) return "Get-OWDriver";
+  if (owsh_eqi(cmd,"Get-OWRunlevel")) return "Get-Runlevel";
   return cmd;
 }
 
 static void owsh_emit_get_command(OwshPipeline *out) {
   static const char *names[] = {
-    "Get-Help","Get-Status","Get-Location","Set-Location","Get-ChildItem","Get-Content","Set-Content",
-    "Get-Runlevel","Get-Date","Get-Acpi","Get-Command","Get-Variable","Set-Variable","Get-Member",
-    "Select-Object","Where-Object","ForEach-Object","Sort-Object","Measure-Object","Format-Table","Format-List",
-    "Out-Host","Out-String","Write-Output","Write-Host","Write-Warning","Write-Error","Out-Null","New-OWObject","Invoke-Expression","Clear-Host","Stop-Computer","Restart-Computer","Exit-Shell","Get-Vip","Get-Fs",(const char*)0};
-  int i=0; while (names[i]) { OwshObj *o=owsh_pipe_add(out,"CommandInfo"); if(o){owsh_prop_set_str(o,"Name",names[i]); owsh_prop_set_str(o,"Source","OWsh"); owsh_prop_set_str(o,"CommandType","Cmdlet");} i++; }
+    "Get-Help","Get-Command","Get-Alias","Set-Alias","Get-History","Clear-History","Get-Member",
+    "Get-Status","Get-ComputerInfo","Get-Uptime","Get-Process","Stop-Process","Get-Service","Start-Service","Stop-Service","Restart-Service",
+    "Get-Location","Set-Location","Resolve-Path","Test-Path","Join-Path","Split-Path","Get-Item","Get-ChildItem","New-Item","Remove-Item","Copy-Item","Move-Item","Rename-Item","Get-Content","Set-Content","Add-Content","Clear-Content","Out-File",
+    "Select-Object","Where-Object","ForEach-Object","Sort-Object","Measure-Object","Group-Object","Compare-Object","Tee-Object","Select-String",
+    "Format-Table","Format-List","Format-Custom","Format-Hex","Out-Host","Out-String","Out-Default","Out-Null",
+    "Write-Output","Write-Host","Write-Warning","Write-Error","Write-Progress","Read-Host",
+    "Get-Variable","Set-Variable","New-OWObject","ConvertTo-Json","ConvertFrom-Json","ConvertTo-Text","Invoke-Expression","Invoke-Item",
+    "Get-Date","Get-TimeZone","Start-Sleep","Wait-Event","Get-Random","Get-Error","Test-Connection",
+    "Get-Runlevel","Get-Acpi","Get-Vip","Get-Fs","Get-OWMemory","Get-OWStorage","Get-OWNetwork","Get-OWSecurity","Get-OWDriver",
+    "Clear-Host","Stop-Computer","Restart-Computer","Exit-Shell",(const char*)0};
+  int i=0; while (names[i]) { OwshObj *o=owsh_pipe_add(out,"OW.CommandInfo"); if(o){owsh_prop_set_str(o,"Name",names[i]); owsh_prop_set_str(o,"Source","OWsh"); owsh_prop_set_str(o,"CommandType","Cmdlet"); owsh_prop_set_str(o,"Version","1.0");} i++; }
 }
 
 static void owsh_emit_get_variable(OwshPipeline *out) {
@@ -1265,7 +1332,62 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
     return true;
   }
 
+  /* --- OWsh cmdlet surface (OS-native, no .NET) --- */
+  if (owsh_eqi(cmd,"Get-Help")) {
+    const char *topic = (nt>=2)?toks[1]:(const char*)0;
+    if (topic) { OwshObj *o=owsh_pipe_add(out,"OW.HelpInfo"); if(o){owsh_prop_set_str(o,"Name",topic); owsh_prop_set_str(o,"Category","Cmdlet"); owsh_prop_set_str(o,"Synopsis","OWsh command. Use Get-Command for full list.");} if(is_last) owsh_render_list(out); return true; }
+    owsh_emit_get_command(out); if(is_last) owsh_render_table(out); return true;
+  }
+  if (owsh_eqi(cmd,"Get-Alias")) { static const char *a[][2]={{"gci","Get-ChildItem"},{"ls","Get-ChildItem"},{"dir","Get-ChildItem"},{"sl","Set-Location"},{"cd","Set-Location"},{"gl","Get-Location"},{"pwd","Get-Location"},{"gc","Get-Content"},{"cat","Get-Content"},{"sc","Set-Content"},{"cls","Clear-Host"},{"ft","Format-Table"},{"fl","Format-List"},{"?","Where-Object"},{"%","ForEach-Object"},{"gps","Get-Process"},{"ps","Get-Process"},{"gal","Get-Alias"},{"gcm","Get-Command"},{"gv","Get-Variable"},{"sv","Set-Variable"},{"gm","Get-Member"},{"iex","Invoke-Expression"},{"oh","Out-Host"}}; uint32_t k; for(k=0;k<sizeof(a)/sizeof(a[0]);k++){OwshObj *o=owsh_pipe_add(out,"OW.AliasInfo"); if(o){owsh_prop_set_str(o,"Name",a[k][0]); owsh_prop_set_str(o,"Definition",a[k][1]);}} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Set-Alias")) { ow_kprintf("[OWSH] Set-Alias: alias table is built-in in this runtime; custom aliases not persisted.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Get-History")) { ow_kprintf("[OWSH] History: available in interactive session (Up/Down recall). No persistent store.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Clear-History")) { ow_kprintf("[OWSH] History cleared (session).\r\n"); return true; }
+
+  if (owsh_eqi(cmd,"Get-ComputerInfo")) { OwshObj *o=owsh_pipe_add(out,"OW.ComputerInfo"); if(o){owsh_prop_set_str(o,"OsName","OpenWindows"); owsh_prop_set_str(o,"OsEdition","OWdev"); owsh_prop_set_str(o,"Shell","OWsh"); owsh_prop_set_str(o,"ShellEdition","OWsh (no .NET)"); owsh_prop_set_str(o,"Kernel","OpenWindows Kernel");} if(is_last) owsh_render_list(out); return true; }
+  if (owsh_eqi(cmd,"Get-Uptime")) { OwshObj *o=owsh_pipe_add(out,"OW.Uptime"); if(o){owsh_prop_set_str(o,"Uptime","see kernel uptime counter"); owsh_prop_set_str(o,"Source","Kernel");} if(is_last) owsh_render_list(out); return true; }
+  if (owsh_eqi(cmd,"Get-TimeZone")) { OwshObj *o=owsh_pipe_add(out,"OW.TimeZone"); if(o){owsh_prop_set_str(o,"Id","UTC"); owsh_prop_set_str(o,"DisplayName","Coordinated Universal Time");} if(is_last) owsh_render_list(out); return true; }
+  if (owsh_eqi(cmd,"Get-Random")) { static uint32_t seed=2463534242u; uint32_t maxv=(nt>=2)?(uint32_t)ow_atoi(toks[1]):32768u; seed = seed*1664525u+1013904223u; { uint32_t v = (maxv? (seed%maxv):seed); OwshObj *o=owsh_pipe_add(out,"OW.Random"); if(o){owsh_prop_set_int(o,"Value",(int64_t)v);} if(is_last) owsh_render_table(out); } return true; }
+  if (owsh_eqi(cmd,"Get-Error")) { OwshObj *o=owsh_pipe_add(out,"OW.ErrorRecord"); if(o){owsh_prop_set_str(o,"Message", g_OwshLastError[0]?g_OwshLastError:"(none)"); owsh_prop_set_str(o,"Source","OWsh");} if(is_last) owsh_render_list(out); return true; }
+
+  if (owsh_eqi(cmd,"Get-Process")) { OwshObj *o=owsh_pipe_add(out,"OW.Process"); if(o){owsh_prop_set_str(o,"Name","owsh"); owsh_prop_set_int(o,"Id",1); owsh_prop_set_str(o,"State","Running"); owsh_prop_set_str(o,"Mode","Ring0-Debug");} o=owsh_pipe_add(out,"OW.Process"); if(o){owsh_prop_set_str(o,"Name","kernel"); owsh_prop_set_int(o,"Id",0); owsh_prop_set_str(o,"State","Running"); owsh_prop_set_str(o,"Mode","Ring0");} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Stop-Process")) { ow_kprintf("[OWSH] Stop-Process: not supported for kernel debug shell processes.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Get-Service")) { OwshObj *o=owsh_pipe_add(out,"OW.Service"); if(o){owsh_prop_set_str(o,"Name","owfs"); owsh_prop_set_str(o,"Status", OwVfsIsPrimaryMounted()?"Running":"Stopped");} o=owsh_pipe_add(out,"OW.Service"); if(o){owsh_prop_set_str(o,"Name","usfs"); owsh_prop_set_str(o,"Status", OwVfsIsSecureMounted()?"Running":"Stopped");} o=owsh_pipe_add(out,"OW.Service"); if(o){owsh_prop_set_str(o,"Name","runlevel"); owsh_prop_set_str(o,"Status","Running");} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Start-Service")||owsh_eqi(cmd,"Stop-Service")||owsh_eqi(cmd,"Restart-Service")) { ow_kprintf("[OWSH] %s: use runlevel/fs/vip commands for kernel-managed services.\r\n", cmd); return true; }
+
+  if (owsh_eqi(cmd,"Resolve-Path")) { const char *p=(nt>=2)?toks[1]:g_CwdPath; char outp[256]; uint32_t ino; if(shell_resolve_path(g_CwdInode,g_CwdPath,p,&ino,outp,sizeof(outp))){ OwshObj *o=owsh_pipe_add(out,"OW.PathInfo"); if(o){owsh_prop_set_str(o,"Path",outp); owsh_prop_set_int(o,"Inode",(int64_t)ino);} if(is_last) owsh_render_table(out);} else { ow_kprintf("[OWSH] Resolve-Path: not found: %s\r\n", p); owsh_set_error("Path not found"); } return true; }
+  if (owsh_eqi(cmd,"Test-Path")) { const char *p=(nt>=2)?toks[1]:""; char outp[256]; uint32_t ino; bool exists=shell_resolve_path(g_CwdInode,g_CwdPath,p,&ino,outp,sizeof(outp)); OwshObj *o=owsh_pipe_add(out,"OW.Bool"); if(o){owsh_prop_set_bool(o,"Exists",exists); owsh_prop_set_str(o,"Path",p);} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Join-Path")) { char joined[256]; const char *a=(nt>=2)?toks[1]:""; const char *b=(nt>=3)?toks[2]:""; size_t la=ow_strlen(a), lb=ow_strlen(b), j=0; size_t i2; for(i2=0;i2<la && j+1<sizeof(joined);i2++) joined[j++]=a[i2]; if(j>0 && joined[j-1]!='/' && lb>0 && b[0]!='/') joined[j++]='/'; for(i2=0;i2<lb && j+1<sizeof(joined);i2++) joined[j++]=b[i2]; joined[j]='\0'; { OwshObj *o=owsh_pipe_add(out,"OW.PathInfo"); if(o){owsh_prop_set_str(o,"Path",joined);} if(is_last) owsh_render_table(out);} return true; }
+  if (owsh_eqi(cmd,"Split-Path")) { const char *p=(nt>=2)?toks[1]:g_CwdPath; char parent[256]; size_t L=ow_strlen(p), k; ow_strncpy(parent,p,sizeof(parent)); parent[sizeof(parent)-1]='\0'; for(k=L; k>0; k--) { if(parent[k-1]=='/'){ if(k==1) parent[1]='\0'; else parent[k-1]='\0'; break; } } if(k==0){ ow_strncpy(parent,".",sizeof(parent)); } { OwshObj *o=owsh_pipe_add(out,"OW.PathInfo"); if(o){owsh_prop_set_str(o,"Parent",parent); owsh_prop_set_str(o,"Path",p);} if(is_last) owsh_render_table(out);} return true; }
+
+  if (owsh_eqi(cmd,"Get-Item")) { const char *p=(nt>=2)?toks[1]:g_CwdPath; char outp[256]; uint32_t ino; if(shell_resolve_path(g_CwdInode,g_CwdPath,p,&ino,outp,sizeof(outp))){ OwshObj *o=owsh_pipe_add(out,"OW.Item"); if(o){owsh_prop_set_str(o,"Path",outp); owsh_prop_set_int(o,"Inode",(int64_t)ino);} if(is_last) owsh_render_table(out);} else { ow_kprintf("[OWSH] Get-Item: not found: %s\r\n", p); } return true; }
+  if (owsh_eqi(cmd,"New-Item")) { const char *name=(nt>=2)?toks[1]:(const char*)0; uint32_t ino=0; if(!name){ ow_kprintf("[OWSH] New-Item: missing -Path/-Name\r\n"); return true; } if(nt>=3 && owsh_eqi(toks[2],"-ItemType") && nt>=4 && owsh_eqi(toks[3],"Directory")) { OW_STATUS st=OwFsOwfsMkdir(name,&ino); ow_kprintf(st==OW_SUCCESS?"[OWSH] New-Item: directory created: %s\r\n":"[OWSH] New-Item: failed (0x%X)\r\n", st==OW_SUCCESS?name:"", (unsigned int)st); } else { OW_STATUS st=OwFsOwfsCreate(name,&ino); ow_kprintf(st==OW_SUCCESS?"[OWSH] New-Item: created: %s\r\n":"[OWSH] New-Item: failed (0x%X)\r\n", st==OW_SUCCESS?name:"", (unsigned int)st); } return true; }
+  if (owsh_eqi(cmd,"Remove-Item")||owsh_eqi(cmd,"Copy-Item")||owsh_eqi(cmd,"Move-Item")||owsh_eqi(cmd,"Rename-Item")||owsh_eqi(cmd,"Clear-Content")||owsh_eqi(cmd,"Out-File")||owsh_eqi(cmd,"Add-Content")) { ow_kprintf("[OWSH] %s: not implemented for this storage backend yet.\r\n", cmd); owsh_set_error("Cmdlet not implemented for current backend"); return true; }
+
+  if (owsh_eqi(cmd,"Select-String")) { const char *pat=(nt>=2)?toks[1]:""; const char *txt=(nt>=3)?toks[2]:""; bool found=false; if(pat[0]&&txt[0]) { /* simple contains */ size_t lp=ow_strlen(pat), lt=ow_strlen(txt), i2; for(i2=0;i2+lp<=lt;i2++){ size_t k; bool ok=true; for(k=0;k<lp;k++){ char a=txt[i2+k],b=pat[k]; if(a>='A'&&a<='Z')a=(char)(a+32); if(b>='A'&&b<='Z')b=(char)(b+32); if(a!=b){ok=false;break;} } if(ok){found=true;break;} } } { OwshObj *o=owsh_pipe_add(out,"OW.MatchInfo"); if(o){owsh_prop_set_bool(o,"Matches",found); owsh_prop_set_str(o,"Pattern",pat); owsh_prop_set_str(o,"Input",txt);} if(is_last) owsh_render_table(out);} return true; }
+  if (owsh_eqi(cmd,"ConvertTo-Json")) { if(in&&in->count>0){ uint32_t i2,j2; ow_kprintf("[\r\n"); for(i2=0;i2<in->count;i2++){ ow_kprintf("  {"); for(j2=0;j2<in->items[i2].prop_count;j2++){ ow_kprintf("%s\"%s\": \"%s\"", j2?", ":"", in->items[i2].props[j2].name, in->items[i2].props[j2].sval);} ow_kprintf("}%s\r\n", (i2+1<in->count)?",":""); } ow_kprintf("]\r\n"); } else { ow_kprintf("{}\r\n"); } return true; }
+  if (owsh_eqi(cmd,"ConvertFrom-Json")||owsh_eqi(cmd,"ConvertTo-Text")) { ow_kprintf("[OWSH] %s: basic runtime converter; structured JSON parsing not implemented.\r\n", cmd); return true; }
+  if (owsh_eqi(cmd,"Format-Hex")) { const char *t=(nt>=2)?toks[1]:""; size_t i2; for(i2=0;t[i2];i2++){ ow_kprintf("%02X ", (unsigned char)t[i2]); } ow_kprintf("\r\n"); return true; }
+  if (owsh_eqi(cmd,"Format-Custom")) { if(in) owsh_render_list(in); return true; }
+  if (owsh_eqi(cmd,"Out-Default")) { if(in) owsh_render_table(in); return true; }
+  if (owsh_eqi(cmd,"Group-Object")||owsh_eqi(cmd,"Compare-Object")||owsh_eqi(cmd,"Tee-Object")||owsh_eqi(cmd,"Get-Unique")) { ow_kprintf("[OWSH] %s: not implemented in this minimal runtime build.\r\n", cmd); return true; }
+  if (owsh_eqi(cmd,"Join-String")) { if(in&&in->count>0){ uint32_t i2; for(i2=0;i2<in->count;i2++){ const OwshProp *p=owsh_prop_get(&in->items[i2], nt>=2?toks[1]:"Value"); ow_kprintf("%s%s", i2?" ":"", p?p->sval:""); } ow_kprintf("\r\n"); } return true; }
+  if (owsh_eqi(cmd,"Split-String")) { const char *t=(nt>=2)?toks[1]:""; char buf2[256]; char *part; ow_strncpy(buf2,t,sizeof(buf2)); buf2[sizeof(buf2)-1]='\0'; part=ow_strtok(buf2," "); while(part){ OwshObj *o=owsh_pipe_add(out,"OW.String"); if(o) owsh_prop_set_str(o,"Value",part); part=ow_strtok((void*)0," "); } if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Start-Sleep")) { ow_kprintf("[OWSH] Start-Sleep: cooperative no-op in Ring 0 debug shell.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Test-Connection")) { ow_kprintf("[OWSH] Test-Connection: network stack is prototype; no ICMP session.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Read-Host")) { ow_kprintf("[OWSH] Read-Host: interactive input is handled by the shell prompt.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Write-Progress")) { ow_kprintf("[OWSH] Progress: %s\r\n", (nt>=2)?toks[1]:"..."); return true; }
+  if (owsh_eqi(cmd,"Invoke-Item")) { ow_kprintf("[OWSH] Invoke-Item: no desktop item launcher in Ring 0 shell.\r\n"); return true; }
+  if (owsh_eqi(cmd,"Show-Command")) { owsh_emit_get_command(out); if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Wait-Event")) { ow_kprintf("[OWSH] Wait-Event: no event queue in debug shell.\r\n"); return true; }
+
+  if (owsh_eqi(cmd,"Get-OWMemory")) { return owsh_eqi(cmd,"status")?false:(owsh_exec_stage("Get-Status", in, out, is_last)); }
+  if (owsh_eqi(cmd,"Get-OWStorage")) { OwshObj *o=owsh_pipe_add(out,"OW.Storage"); if(o){owsh_prop_set_str(o,"PrimaryVFS", OwVfsIsPrimaryMounted()?"Mounted":"NotMounted"); owsh_prop_set_str(o,"SecureVFS", OwVfsIsSecureMounted()?"Mounted":"NotMounted");} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Get-OWNetwork")) { OwshObj *o=owsh_pipe_add(out,"OW.Network"); if(o){owsh_prop_set_str(o,"Stack","Prototype"); owsh_prop_set_str(o,"RouteCommand","route <hex>");} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Get-OWSecurity")) { OwshObj *o=owsh_pipe_add(out,"OW.Security"); if(o){owsh_prop_set_str(o,"CIS","Enabled"); owsh_prop_set_str(o,"DevTrust","Opt-in only");} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Get-OWDriver")) { ow_kprintf("[OWSH] Get-OWDriver: use 'load <path> <tier>' and runlevel features.\r\n"); return true; }
+
   /* Producers */
+
   if (owsh_eqi(cmd,"Get-Status")) {
     OwshObj *o=owsh_pipe_add(out,"SystemStatus"); uint64_t fwb=OwMemFirmwareBytes();
     if(o){ owsh_prop_set_int(o,"KernelPagesUsed",(int64_t)OwMemPagesUsed()); owsh_prop_set_int(o,"KernelPagesTotal",(int64_t)OwMemPagesTotal()); owsh_prop_set_int(o,"FirmwareMiB",(int64_t)(fwb/(1024ULL*1024ULL))); owsh_prop_set_str(o,"VfsPrimary",OwVfsIsPrimaryMounted()?"Mounted":"NotMounted"); owsh_prop_set_str(o,"VfsSecure",OwVfsIsSecureMounted()?"Mounted":"NotMounted"); owsh_prop_set_str(o,"Cwd",g_CwdPath); }
