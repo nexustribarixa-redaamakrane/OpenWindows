@@ -309,6 +309,8 @@ void          OwPsAbandonThread(uint32_t ThreadId, uint32_t ProcessId);
 OW_THREAD_OBJECT* OwPsGetCurrentThread(void);
 OW_THREAD_OBJECT* OwPsGetThreadByIndex(uint32_t Index);
 OW_PROCESS_OBJECT* OwPsGetProcessById(uint32_t ProcessId);
+uint32_t           OwPsGetProcessCount(void);
+OW_PROCESS_OBJECT* OwPsGetProcessByIndex(uint32_t Index);
 uint32_t      OwPsGetTickCount(void);
 
 /* ---- Assembly primitives (ps/switch.S) ---------------------------------- */

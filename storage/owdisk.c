@@ -290,6 +290,45 @@ OW_STATUS OwFsOwfsListFiltered(uint32_t inode, const uint8_t* pattern,
     return owfs_list_catalog(inode, out_count, pattern, pattern_length);
 }
 
+OW_STATUS OwFsOwfsEnumIn(uint32_t catalog_inode, OWFS_ENUM_ENTRY* out_entries,
+                         uint32_t max_entries, uint32_t* out_count) {
+    htl_device_t* dev = OwHalGetPrimaryDisk();
+    owfs_catalog_entry_t entries[OWFS_ENTRIES_PER_BLOCK];
+    uint32_t count = 0;
+    uint32_t i, written = 0;
+    owfs_status_t st;
+
+    if (out_count) *out_count = 0;
+    if (!g_owfs_formatted || !g_owfs_mounted) return (OW_STATUS)OWFS_ERR_IO;
+    st = owfs_catalog_list(dev, &g_owfs_sb, catalog_inode,
+                           entries, OWFS_ENTRIES_PER_BLOCK, &count);
+    if (st != OWFS_OK) return (OW_STATUS)st;
+    for (i = 1; i < count; i++) {
+        owfs_catalog_entry_t key = entries[i];
+        uint32_t j = i;
+        while (j > 0 && OwSuperUnicodeCollateCompare(
+                            entries[j - 1].name, entries[j - 1].name_length,
+                            key.name, key.name_length) > 0) {
+            entries[j] = entries[j - 1];
+            j--;
+        }
+        entries[j] = key;
+    }
+    for (i = 0; i < count && written < max_entries; i++) {
+        uint32_t nlen = entries[i].name_length;
+        uint32_t k;
+        if (nlen >= sizeof(out_entries[written].Name)) nlen = (uint32_t)sizeof(out_entries[written].Name) - 1u;
+        for (k = 0; k < nlen; k++) out_entries[written].Name[k] = (char)entries[i].name[k];
+        out_entries[written].Name[nlen] = '\0';
+        out_entries[written].Inode = entries[i].inode_number;
+        out_entries[written].EntryType = entries[i].entry_type;
+        out_entries[written].IsDir = (entries[i].entry_type == OWFS_ENTRY_CATALOG);
+        written++;
+    }
+    if (out_count) *out_count = written;
+    return OW_SUCCESS;
+}
+
 uint32_t OwFsOwfsRootInode(void) { return (uint32_t)OWFS_ROOT_INODE; }
 
 OW_STATUS OwFsOwfsLookupIn(uint32_t parent_inode, const char* name,

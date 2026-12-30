@@ -1388,4 +1388,21 @@ OW_PROCESS_OBJECT* OwPsGetProcessById(uint32_t ProcessId) {
     }
     return (OW_PROCESS_OBJECT*)0;
 }
+uint32_t OwPsGetProcessCount(void) {
+    uint32_t i, n = 0;
+    for (i = 0; i < OW_PS_MAX_PROCESSES; i++) {
+        if (s_Procs[i].State == OW_PS_PROC_RUNNING || s_Procs[i].State == OW_PS_PROC_CREATED || s_Procs[i].ProcessId != 0) n++;
+    }
+    return n;
+}
+OW_PROCESS_OBJECT* OwPsGetProcessByIndex(uint32_t Index) {
+    uint32_t i, n = 0;
+    for (i = 0; i < OW_PS_MAX_PROCESSES; i++) {
+        if (s_Procs[i].State == OW_PS_PROC_RUNNING || s_Procs[i].State == OW_PS_PROC_CREATED || s_Procs[i].ProcessId != 0) {
+            if (n == Index) return &s_Procs[i];
+            n++;
+        }
+    }
+    return (OW_PROCESS_OBJECT*)0;
+}
 uint32_t OwPsGetTickCount(void) { return s_TickCount; }

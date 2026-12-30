@@ -6,6 +6,7 @@
 #include "../inc/ow_kprintf.h"
 #include "../inc/ow_mem.h"
 #include "../inc/ow_memory.h"
+#include "../inc/ow_ps.h"
 #include "../inc/ow_net.h"
 #include "../inc/ow_rc.h"
 #include "../inc/ow_runlevel.h"
@@ -1398,7 +1399,16 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
   if (owsh_eqi(cmd,"Get-Random")) { static uint32_t seed=2463534242u; uint32_t maxv=(nt>=2)?(uint32_t)ow_atoi(toks[1]):32768u; seed = seed*1664525u+1013904223u; { uint32_t v = (maxv? (seed%maxv):seed); OwshObj *o=owsh_pipe_add(out,"OW.Random"); if(o){owsh_prop_set_int(o,"Value",(int64_t)v);} if(is_last) owsh_render_table(out); } return true; }
   if (owsh_eqi(cmd,"Get-Error")) { OwshObj *o=owsh_pipe_add(out,"OW.ErrorRecord"); if(o){owsh_prop_set_str(o,"Message", g_OwshLastError[0]?g_OwshLastError:"(none)"); owsh_prop_set_str(o,"Source","OWsh");} if(is_last) owsh_render_list(out); return true; }
 
-  if (owsh_eqi(cmd,"Get-Process")) { OwshObj *o=owsh_pipe_add(out,"OW.Process"); if(o){owsh_prop_set_str(o,"Name","owsh"); owsh_prop_set_int(o,"Id",1); owsh_prop_set_str(o,"State","Running"); owsh_prop_set_str(o,"Mode","Ring0-Debug");} o=owsh_pipe_add(out,"OW.Process"); if(o){owsh_prop_set_str(o,"Name","kernel"); owsh_prop_set_int(o,"Id",0); owsh_prop_set_str(o,"State","Running"); owsh_prop_set_str(o,"Mode","Ring0");} if(is_last) owsh_render_table(out); return true; }
+  if (owsh_eqi(cmd,"Get-Process")) {
+    uint32_t pc = OwPsGetProcessCount(); uint32_t pi;
+    if (pc == 0) { OwshObj *o=owsh_pipe_add(out,"OW.Process"); if(o){owsh_prop_set_str(o,"Name","kernel"); owsh_prop_set_int(o,"Id",0); owsh_prop_set_str(o,"State","Running");} }
+    for (pi=0; pi<pc && out->count<OWSH_OBJ_MAX; pi++) {
+      OW_PROCESS_OBJECT *pobj = OwPsGetProcessByIndex(pi);
+      if (pobj) { OwshObj *o=owsh_pipe_add(out,"OW.Process"); if(o){ char nm[32]; uint32_t v=pobj->ProcessId; char tmp[16]; int ii=0,jj=4; nm[0]='p'; nm[1]='i'; nm[2]='d'; nm[3]='-'; if(v==0)tmp[ii++]='0'; while(v>0&&ii<15){tmp[ii++]=(char)('0'+(v%10u)); v/=10u;} while(ii>0&&jj<31) nm[jj++]=tmp[--ii]; nm[jj]='\0'; owsh_prop_set_str(o,"Name", nm); owsh_prop_set_int(o,"Id",(int64_t)pobj->ProcessId); owsh_prop_set_str(o,"State", pobj->State==OW_PS_PROC_RUNNING?"Running":(pobj->State==OW_PS_PROC_TERMINATED?"Terminated":"Created")); owsh_prop_set_int(o,"Threads",(int64_t)pobj->ThreadCount); } }
+    }
+    if (is_last) owsh_render_table(out);
+    return true;
+  }
   if (owsh_eqi(cmd,"Stop-Process")) { ow_kprintf("[OWSH] Stop-Process: not supported for kernel debug shell processes.\r\n"); return true; }
   if (owsh_eqi(cmd,"Get-Service")) { OwshObj *o=owsh_pipe_add(out,"OW.Service"); if(o){owsh_prop_set_str(o,"Name","owfs"); owsh_prop_set_str(o,"Status", OwVfsIsPrimaryMounted()?"Running":"Stopped");} o=owsh_pipe_add(out,"OW.Service"); if(o){owsh_prop_set_str(o,"Name","usfs"); owsh_prop_set_str(o,"Status", OwVfsIsSecureMounted()?"Running":"Stopped");} o=owsh_pipe_add(out,"OW.Service"); if(o){owsh_prop_set_str(o,"Name","runlevel"); owsh_prop_set_str(o,"Status","Running");} if(is_last) owsh_render_table(out); return true; }
   if (owsh_eqi(cmd,"Start-Service")||owsh_eqi(cmd,"Stop-Service")||owsh_eqi(cmd,"Restart-Service")) { ow_kprintf("[OWSH] %s: use runlevel/fs/vip commands for kernel-managed services.\r\n", cmd); return true; }
@@ -1526,11 +1536,22 @@ static bool owsh_exec_stage(const char *stage, OwshPipeline *in, OwshPipeline *o
     return false;
   }
   if (owsh_eqi(cmd,"Get-ChildItem")) {
-    const char *target=(nt>=2)?toks[1]:(const char*)0; uint32_t inode=g_CwdInode; char path[sizeof(g_CwdPath)]; OW_STATUS lst; uint32_t count=0;
+    const char *target=(nt>=2)?toks[1]:(const char*)0; uint32_t inode=g_CwdInode; char path[sizeof(g_CwdPath)];
+    OWFS_ENUM_ENTRY entries[32]; uint32_t count=0, i2; OW_STATUS lst;
     ow_strncpy(path,g_CwdPath,sizeof(path)); path[sizeof(path)-1]='\0';
     if (target && !shell_resolve_path(g_CwdInode,g_CwdPath,target,&inode,path,sizeof(path))) { ow_kprintf("[OWSH] Get-ChildItem: path not found: %s\r\n", target); owsh_set_error("Path not found"); return true; }
-    lst = OwFsOwfsListIn(inode,&count);
-    if (ow_status_success(lst)) { OwshObj *o=owsh_pipe_add(out,"DirectoryInfo"); if(o){ owsh_prop_set_str(o,"Path",path); owsh_prop_set_int(o,"Entries",(int64_t)count); owsh_prop_set_int(o,"Inode",(int64_t)inode);} ow_kprintf("[FS] %s: %u entr%s\r\n", path, count, count==1u?"y":"ies"); if(is_last){ out->count=0; } return true; }
+    lst = OwFsOwfsEnumIn(inode, entries, 32u, &count);
+    if (ow_status_success(lst)) {
+      for (i2=0;i2<count && out->count<OWSH_OBJ_MAX;i2++) {
+        OwshObj *o=owsh_pipe_add(out, entries[i2].IsDir?"OW.DirectoryInfo":"OW.FileInfo");
+        if(o){ owsh_prop_set_str(o,"Name", entries[i2].Name); owsh_prop_set_str(o,"Type", entries[i2].IsDir?"Directory":"File"); owsh_prop_set_int(o,"Inode",(int64_t)entries[i2].Inode); owsh_prop_set_str(o,"Path", path); }
+      }
+      if (out->count==0) { OwshObj *o=owsh_pipe_add(out,"OW.DirectoryInfo"); if(o){ owsh_prop_set_str(o,"Path",path); owsh_prop_set_int(o,"Entries",0); owsh_prop_set_str(o,"Status","Empty"); } }
+      if (is_last) owsh_render_table(out);
+      return true;
+    }
+    /* fallback to count-only */
+    { uint32_t c2=0; OW_STATUS lst2 = OwFsOwfsListIn(inode,&c2); if(ow_status_success(lst2)){ ow_kprintf("[FS] %s: %u entr%s\r\n", path, c2, c2==1u?"y":"ies"); return true; } }
     ow_kprintf("[OWSH] Get-ChildItem: failed (0x%X)\r\n", (unsigned int)lst); owsh_set_error("Get-ChildItem failed"); return true;
   }
   if (owsh_eqi(cmd,"Write-Output") || owsh_eqi(cmd,"echo")) {

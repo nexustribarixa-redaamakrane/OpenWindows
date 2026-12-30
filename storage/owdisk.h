@@ -83,6 +83,18 @@ OW_STATUS OwFsOwfsLookupIn(uint32_t ParentInode, const char* Name,
                            uint32_t* OutInode, bool* OutIsDir);
 OW_STATUS OwFsOwfsGetParent(uint32_t Inode, uint32_t* OutParent);
 OW_STATUS OwFsOwfsListIn(uint32_t Inode, uint32_t* OutCount);
+
+typedef struct {
+    char     Name[128];
+    uint32_t Inode;
+    uint8_t  EntryType; /* OWFS entry type */
+    bool     IsDir;
+} OWFS_ENUM_ENTRY;
+
+/* Enumerate a catalog into caller buffer (no printing). OutCount receives
+ * number of entries written (<= MaxEntries). */
+OW_STATUS OwFsOwfsEnumIn(uint32_t Inode, OWFS_ENUM_ENTRY* OutEntries,
+                         uint32_t MaxEntries, uint32_t* OutCount);
 /* Filtered listing (shell `find`): SUSCIL-regex match over entry names,
  * printed in the same SUSICL collation order; OutCount (when non-NULL)
  * receives the number of matching entries printed. */
